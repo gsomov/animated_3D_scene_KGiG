@@ -1,0 +1,12 @@
+# Служебные файлы Visual Studio
+.vs/
+*.user
+
+# Результаты сборки
+x64/
+Debug/
+Release/
+animated.*/
+
+# Библиотеки NuGet (восстанавливаются по packages.config)
+packages/
