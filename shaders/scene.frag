@@ -49,6 +49,7 @@ struct Material
     vec3 emission;    // собственное свечение
     bool has_texture; // есть ли у объекта текстура
     vec2 tex_scale;   // размер одного повтора текстуры в метрах (по u и по v)
+    float alpha;      // непрозрачность: 1 — непрозрачный, меньше 1 — прозрачный (стекло)
 };
 
 in vec3 v_world_pos;
@@ -152,5 +153,6 @@ void main()
     for (int i = 0; i < num_spot_lights; i++)
         result += calc_spot_light(spot_lights[i], N, V, v_world_pos);
 
-    frag_colour = vec4(result, 1.0);
+    // Альфа идёт в смешивание: итог = цвет * alpha + цвет_за_объектом * (1 - alpha)
+    frag_colour = vec4(result, material.alpha);
 }

@@ -106,6 +106,7 @@ struct Uniforms
     GLint mat_emission;
     GLint mat_has_texture;
     GLint mat_tex_scale;
+    GLint mat_alpha;
 };
 
 // Материал объекта: то же, что структура Material в шейдере
@@ -117,6 +118,7 @@ struct Material
     glm::vec3 emission;   // собственное свечение
     GLuint texture = 0;   // текстура (0 — нет текстуры)
     glm::vec2 tex_scale = glm::vec2(1.0f); // размер одного повтора текстуры в метрах (по u и по v)
+    float alpha = 1.0f;   // непрозрачность: 1 — непрозрачный, меньше 1 — прозрачный
 };
 
 // Матовый материал: почти без блика
@@ -135,6 +137,14 @@ Material glossy(const glm::vec3& colour, float specular, float shininess)
 Material glowing(const glm::vec3& colour, const glm::vec3& emission)
 {
     return { colour, 0.0f, 8.0f, emission };
+}
+
+// Прозрачное стекло: сильный резкий блик, alpha — доля собственного цвета стекла
+Material glass(const glm::vec3& colour, float alpha)
+{
+    Material mat = glossy(colour, 0.9f, 128.0f);
+    mat.alpha = alpha;
+    return mat;
 }
 
 // Матовый материал с текстурой, повторяющейся каждые scale.x метров по u и scale.y метров по v.
@@ -500,9 +510,18 @@ Mesh create_sphere(int stacks, int slices)
     return create_mesh(v, idx);
 }
 
-// Отрисовка объекта с заданной матрицей модели и материалом
+// Текущий проход отрисовки: false — непрозрачные объекты, true — прозрачные.
+// Сцена рисуется в два прохода: сначала всё непрозрачное, затем стёкла поверх.
+bool g_transparent_pass = false;
+
+// Отрисовка объекта с заданной матрицей модели и материалом.
+// Объект рисуется только в «своём» проходе: непрозрачный — в первом, прозрачный — во втором.
 void draw_mesh(const Mesh& mesh, const glm::mat4& model, const Material& mat, const Uniforms& u)
 {
+    bool transparent = mat.alpha < 1.0f;
+    if (transparent != g_transparent_pass)
+        return;
+
     // Матрица нормалей: обратная и транспонированная к левой верхней части 3x3 матрицы модели
     glm::mat3 normal_matrix = glm::transpose(glm::inverse(glm::mat3(model)));
 
@@ -519,9 +538,22 @@ void draw_mesh(const Mesh& mesh, const glm::mat4& model, const Material& mat, co
         glBindTexture(GL_TEXTURE_2D, mat.texture);
         glUniform2fv(u.mat_tex_scale, 1, glm::value_ptr(mat.tex_scale));
     }
+    glUniform1f(u.mat_alpha, mat.alpha);
 
     glBindVertexArray(mesh.vao);
-    glDrawElements(GL_TRIANGLES, mesh.index_count, GL_UNSIGNED_INT, 0);
+    if (transparent)
+    {
+        // Прозрачное выпуклое тело — в два приёма: сначала дальние (задние) грани, затем ближние.
+        // Так внутри одного объекта смешивание всегда идёт от дальнего к ближнему.
+        glCullFace(GL_FRONT);   // отсечь лицевые грани — рисуются задние
+        glDrawElements(GL_TRIANGLES, mesh.index_count, GL_UNSIGNED_INT, 0);
+        glCullFace(GL_BACK);    // отсечь обратные грани — рисуются лицевые
+        glDrawElements(GL_TRIANGLES, mesh.index_count, GL_UNSIGNED_INT, 0);
+    }
+    else
+    {
+        glDrawElements(GL_TRIANGLES, mesh.index_count, GL_UNSIGNED_INT, 0);
+    }
 }
 
 // Перегрузка для простого цвета: объект рисуется матовым материалом этого цвета
@@ -748,7 +780,7 @@ void draw_car(const glm::mat4& root, float steer_deg, float spin_deg, const glm:
 {
     const Material paint = glossy(body_colour, 0.6f, 64.0f);   // глянцевая краска кузова
     const glm::vec3 DARK(0.08f, 0.08f, 0.09f);
-    const Material GLASS = glossy(glm::vec3(0.45f, 0.60f, 0.70f), 0.9f, 128.0f);
+    const Material GLASS = glass(glm::vec3(0.45f, 0.60f, 0.70f), 0.3f);    // прозрачные стёкла салона
     const glm::vec3 SEAT(0.15f, 0.12f, 0.10f);
     const Material HEAD = glowing(glm::vec3(0.95f, 0.92f, 0.80f), glm::vec3(1.0f, 0.95f, 0.8f));
     const Material TAIL = glowing(glm::vec3(0.70f, 0.05f, 0.05f), glm::vec3(0.35f, 0.0f, 0.0f));
@@ -878,7 +910,7 @@ void draw_locomotive(const glm::mat4& root, float spin_deg, const Meshes& m, con
 {
     const Material BODY = glossy(glm::vec3(0.15f, 0.38f, 0.22f), 0.3f, 16.0f);
     const glm::vec3 STRIPE(0.85f, 0.70f, 0.15f);
-    const Material GLASS = glossy(glm::vec3(0.45f, 0.60f, 0.70f), 0.9f, 128.0f);
+    const Material GLASS = glass(glm::vec3(0.45f, 0.60f, 0.70f), 0.35f);   // прозрачные стёкла кабины
     const Material LIGHT = glowing(glm::vec3(0.95f, 0.92f, 0.80f), glm::vec3(1.0f, 0.95f, 0.8f));
 
     // Рама от 1.0 до 1.4 м
@@ -1322,6 +1354,11 @@ int main()
     u.mat_emission = glGetUniformLocation(program, "material.emission");
     u.mat_has_texture = glGetUniformLocation(program, "material.has_texture");
     u.mat_tex_scale = glGetUniformLocation(program, "material.tex_scale");
+    u.mat_alpha = glGetUniformLocation(program, "material.alpha");
+
+    // Смешивание для прозрачных объектов: итог = цвет * alpha + цвет_за_объектом * (1 - alpha).
+    // Само смешивание включается только на время прозрачного прохода.
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     GLint view_pos_loc = glGetUniformLocation(program, "view_pos");
 
@@ -1498,7 +1535,9 @@ int main()
         }
         upload_spot_lights(spot_lights, spot_light_locs, num_spot_lights_loc);
 
-        // ---------- Отрисовка ----------
+        // ---------- Отрисовка, проход 1: непрозрачные объекты ----------
+        const glm::vec3 CAR_COLOUR(0.15f, 0.35f, 0.70f);
+        g_transparent_pass = false;
         draw_static_scene(meshes.cube, textures, u);
         draw_street_lamp(lamp1, meshes, u);
         draw_street_lamp(lamp2, meshes, u);
@@ -1507,9 +1546,32 @@ int main()
         draw_signal(signal1, crossing.lit, meshes, u);
         draw_signal(signal2, crossing.lit, meshes, u);
         draw_booth(booth, meshes, textures, u);
-        draw_car(car_root, car.steer_deg, car.spin_deg, glm::vec3(0.15f, 0.35f, 0.70f), meshes, u);
+        draw_car(car_root, car.steer_deg, car.spin_deg, CAR_COLOUR, meshes, u);
         if (crossing.train_active)
             draw_train(train_root, crossing.train_spin_deg, meshes, u);
+
+        // ---------- Отрисовка, проход 2: прозрачные стёкла ----------
+        // Стёкла есть только у машины и тепловоза. Смешивание включено, запись в буфер глубины
+        // выключена (проверка глубины остаётся), объекты рисуются от дальнего к ближнему.
+        g_transparent_pass = true;
+        glEnable(GL_BLEND);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_CULL_FACE);
+
+        float car_dist = glm::length(cam_pos - glm::vec3(car.x, ROAD_Y, car.z));
+        float train_dist = glm::length(cam_pos - glm::vec3(0.0f, ROAD_Y + 3.5f, crossing.train_z - 1.5f));   // кабина
+        bool train_first = crossing.train_active && train_dist > car_dist;   // поезд дальше — его стёкла раньше
+
+        if (train_first)
+            draw_train(train_root, crossing.train_spin_deg, meshes, u);
+        draw_car(car_root, car.steer_deg, car.spin_deg, CAR_COLOUR, meshes, u);
+        if (crossing.train_active && !train_first)
+            draw_train(train_root, crossing.train_spin_deg, meshes, u);
+
+        glDisable(GL_CULL_FACE);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        g_transparent_pass = false;
 
         glfwSwapBuffers(window);
         glfwPollEvents();
