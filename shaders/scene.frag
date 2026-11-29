@@ -47,6 +47,8 @@ struct Material
     float specular;   // сила блика Ks
     float shininess;  // степень блеска
     vec3 emission;    // собственное свечение
+    bool has_texture; // есть ли у объекта текстура
+    vec2 tex_scale;   // размер одного повтора текстуры в метрах (по u и по v)
 };
 
 in vec3 v_world_pos;
@@ -58,9 +60,30 @@ uniform int num_point_lights;   // сколько элементов масси�
 uniform SpotLight spot_lights[MAX_SPOT_LIGHTS];
 uniform int num_spot_lights;
 uniform Material material;
+uniform sampler2D diffuse_map;  // текстура объекта (текстурный блок 0)
 uniform vec3 view_pos;          // положение камеры в мире
 
 out vec4 frag_colour;
+
+// Цвет поверхности в данной точке (Ka = Kd): из текстуры или из материала.
+// Вычисляется один раз в main и используется во всех расчётах освещения.
+vec3 surface_colour;
+
+// Цвет из текстуры с автоматической генерацией текстурных координат из мировых координат.
+// Проекция по граням куба: по главной оси нормали выбирается плоскость, на которую
+// проецируется точка; деление на tex_scale задаёт размер повтора в метрах.
+vec3 texture_colour(vec3 N)
+{
+    vec3 n = abs(N);
+    vec2 uv;
+    if (n.y >= n.x && n.y >= n.z)
+        uv = v_world_pos.xz;      // горизонтальная поверхность
+    else if (n.x >= n.z)
+        uv = v_world_pos.zy;      // стена, обращённая по оси X
+    else
+        uv = v_world_pos.xy;      // стена, обращённая по оси Z
+    return texture(diffuse_map, uv / material.tex_scale).rgb;
+}
 
 // Модель Фонга для одного источника.
 // La, Ld, Ls — фоновая, диффузная и зеркальная составляющие источника,
@@ -68,8 +91,8 @@ out vec4 frag_colour;
 vec3 phong(vec3 La, vec3 Ld, vec3 Ls, vec3 L, vec3 N, vec3 V)
 {
     float diff = max(dot(N, L), 0.0);
-    vec3 ambient = La * material.colour;
-    vec3 diffuse = Ld * material.colour * diff;
+    vec3 ambient = La * surface_colour;
+    vec3 diffuse = Ld * surface_colour * diff;
 
     // Блик только на стороне, обращённой к источнику
     vec3 specular = vec3(0.0);
@@ -118,6 +141,9 @@ void main()
 {
     vec3 N = normalize(v_normal);                 // нормаль
     vec3 V = normalize(view_pos - v_world_pos);   // направление на камеру
+
+    // Цвет поверхности: текстура, подкрашенная цветом материала, или просто цвет материала
+    surface_colour = material.has_texture ? texture_colour(N) * material.colour : material.colour;
 
     // Сумма вкладов всех источников и собственное свечение
     vec3 result = material.emission + calc_dir_light(dir_light, N, V);

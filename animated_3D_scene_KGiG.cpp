@@ -12,6 +12,10 @@
 #include <iterator>
 #include <glm/gtc/constants.hpp>
 
+// Загрузка изображений из файлов; реализация библиотеки подключается в одном .cpp-файле
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+
 // Загрузка шейдера из файла и его компиляция.
 // Возвращает номер шейдера или 0 при ошибке.
 GLuint load_shader(const char* path, GLenum type)
@@ -100,6 +104,8 @@ struct Uniforms
     GLint mat_specular;
     GLint mat_shininess;
     GLint mat_emission;
+    GLint mat_has_texture;
+    GLint mat_tex_scale;
 };
 
 // Материал объекта: то же, что структура Material в шейдере
@@ -109,6 +115,8 @@ struct Material
     float specular;       // сила блика Ks
     float shininess;      // степень блеска
     glm::vec3 emission;   // собственное свечение
+    GLuint texture = 0;   // текстура (0 — нет текстуры)
+    glm::vec2 tex_scale = glm::vec2(1.0f); // размер одного повтора текстуры в метрах (по u и по v)
 };
 
 // Матовый материал: почти без блика
@@ -128,6 +136,70 @@ Material glowing(const glm::vec3& colour, const glm::vec3& emission)
 {
     return { colour, 0.0f, 8.0f, emission };
 }
+
+// Матовый материал с текстурой, повторяющейся каждые scale.x метров по u и scale.y метров по v.
+// Если текстура не загрузилась (0), объект рисуется запасным цветом fallback.
+Material textured(GLuint texture, const glm::vec2& scale, const glm::vec3& fallback)
+{
+    if (texture == 0)
+        return matte(fallback);
+    Material mat = matte(glm::vec3(1.0f));
+    mat.texture = texture;
+    mat.tex_scale = scale;
+    return mat;
+}
+
+// То же для квадратной текстуры: одинаковый размер повтора по u и v
+Material textured(GLuint texture, float scale, const glm::vec3& fallback)
+{
+    return textured(texture, glm::vec2(scale), fallback);
+}
+
+// Загрузка текстуры из файла с повторением и мипмапами.
+// Возвращает номер текстурного объекта или 0, если файл не найден.
+GLuint load_texture(const char* path)
+{
+    int width, height, channels;
+    unsigned char* data = stbi_load(path, &width, &height, &channels, 0);
+    if (!data)
+    {
+        fprintf(stderr, "WARNING: could not load texture %s, plain colour is used instead\n", path);
+        return 0;
+    }
+    GLenum format = (channels == 4) ? GL_RGBA : GL_RGB;
+
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+
+    // Повторение текстуры по обеим осям
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    // Уменьшение — трилинейная фильтрация по мипмапам, увеличение — билинейная
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    // Анизотропная фильтрация (если поддерживается): чёткость земли под острым углом зрения
+    if (GLEW_EXT_texture_filter_anisotropic)
+    {
+        float max_aniso = 1.0f;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max_aniso);
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (max_aniso < 8.0f) ? max_aniso : 8.0f);
+    }
+
+    // Строки изображения без выравнивания по 4 байта (важно для RGB)
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, data);
+    glGenerateMipmap(GL_TEXTURE_2D);
+
+    stbi_image_free(data);
+    return texture;
+}
+
+// Текстуры неподвижной части сцены
+struct Textures
+{
+    GLuint grass, asphalt, gravel, wood, deck, bricks;
+};
 
 // Максимальное число точечных источников; совпадает с MAX_POINT_LIGHTS в шейдере
 const int MAX_POINT_LIGHTS = 8;
@@ -440,6 +512,13 @@ void draw_mesh(const Mesh& mesh, const glm::mat4& model, const Material& mat, co
     glUniform1f(u.mat_specular, mat.specular);
     glUniform1f(u.mat_shininess, mat.shininess);
     glUniform3fv(u.mat_emission, 1, glm::value_ptr(mat.emission));
+    glUniform1i(u.mat_has_texture, mat.texture != 0);
+    if (mat.texture != 0)
+    {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, mat.texture);
+        glUniform2fv(u.mat_tex_scale, 1, glm::value_ptr(mat.tex_scale));
+    }
 
     glBindVertexArray(mesh.vao);
     glDrawElements(GL_TRIANGLES, mesh.index_count, GL_UNSIGNED_INT, 0);
@@ -470,14 +549,15 @@ glm::mat4 rotated_model(const glm::vec3& center, const glm::vec3& axis, float an
 // Дорога идёт вдоль оси X, пути — вдоль оси Z, переезд в начале координат.
 // Верх рельсов и верх дороги на одной высоте 0.32 м, поэтому машина едет без ступенек.
 // Полотно 240 м, чтобы поезд успевал подъехать издалека и уехать целиком.
-void draw_static_scene(const Mesh& cube, const Uniforms& u)
+void draw_static_scene(const Mesh& cube, const Textures& tex, const Uniforms& u)
 {
-    const glm::vec3 GRASS(0.16f, 0.26f, 0.15f);
-    const glm::vec3 BALLAST(0.42f, 0.40f, 0.37f);
-    const glm::vec3 SLEEPER(0.30f, 0.22f, 0.16f);
+    // Текстуры повторяются каждые N метров; без файла текстуры — запасной цвет
+    const Material GRASS = textured(tex.grass, 4.0f, glm::vec3(0.16f, 0.26f, 0.15f));
+    const Material BALLAST = textured(tex.gravel, 1.5f, glm::vec3(0.42f, 0.40f, 0.37f));
+    const Material SLEEPER = textured(tex.wood, 1.5f, glm::vec3(0.30f, 0.22f, 0.16f));
     const Material RAIL = glossy(glm::vec3(0.60f, 0.60f, 0.63f), 0.8f, 32.0f);
-    const glm::vec3 ASPHALT(0.22f, 0.22f, 0.24f);
-    const glm::vec3 DECK(0.14f, 0.14f, 0.15f);
+    const Material ASPHALT = textured(tex.asphalt, 3.0f, glm::vec3(0.22f, 0.22f, 0.24f));
+    const Material DECK = textured(tex.deck, 2.0f, glm::vec3(0.14f, 0.14f, 0.15f));
     const glm::vec3 MARKING(0.85f, 0.85f, 0.85f);
 
     // Трава 240 x 240 м: верх на уровне y = 0
@@ -630,10 +710,11 @@ void draw_signal(const glm::mat4& root, int lit, const Meshes& m, const Uniforms
 }
 
 // Будка дежурного по переезду. Корень — центр основания; окно на передней стене (локальная +Z).
-void draw_booth(const glm::mat4& root, const Meshes& m, const Uniforms& u)
+void draw_booth(const glm::mat4& root, const Meshes& m, const Textures& tex, const Uniforms& u)
 {
     const glm::vec3 CONCRETE(0.50f, 0.50f, 0.50f);
-    const glm::vec3 WALL(0.62f, 0.55f, 0.45f);
+    // Текстура кирпича 2:1 (1024 x 512): 15 рядов кладки на 1.1 м высоты, 2.2 м по ширине
+    const Material WALL = textured(tex.bricks, glm::vec2(2.2f, 1.1f), glm::vec3(0.62f, 0.55f, 0.45f));
     const glm::vec3 ROOF(0.25f, 0.20f, 0.18f);
     const glm::vec3 DOOR(0.35f, 0.25f, 0.18f);
     const Material WINDOW = glowing(glm::vec3(0.9f, 0.75f, 0.45f), glm::vec3(0.6f, 0.45f, 0.2f));   // в будке горит свет
@@ -917,6 +998,15 @@ int main()
     meshes.cylinder = create_cylinder(32);
     meshes.sphere = create_sphere(16, 32);
 
+    // Текстуры неподвижной части сцены: материалы ambientCG (лицензия CC0), папка textures рядом с проектом
+    Textures textures;
+    textures.grass = load_texture("textures/Grass005_1K-JPG_Color.jpg");
+    textures.asphalt = load_texture("textures/Road012A_1K-JPG_Color.jpg");
+    textures.gravel = load_texture("textures/Gravel022_1K-JPG_Color.jpg");
+    textures.wood = load_texture("textures/Wood051_1K-JPG_Color.jpg");
+    textures.deck = load_texture("textures/Concrete032_1K-JPG_Color.jpg");
+    textures.bricks = load_texture("textures/Bricks085_1K-JPG_Color.jpg");
+
     // Адреса uniform-переменных шейдера
     GLint view_loc = glGetUniformLocation(program, "view");
     GLint proj_loc = glGetUniformLocation(program, "proj");
@@ -927,6 +1017,8 @@ int main()
     u.mat_specular = glGetUniformLocation(program, "material.specular");
     u.mat_shininess = glGetUniformLocation(program, "material.shininess");
     u.mat_emission = glGetUniformLocation(program, "material.emission");
+    u.mat_has_texture = glGetUniformLocation(program, "material.has_texture");
+    u.mat_tex_scale = glGetUniformLocation(program, "material.tex_scale");
 
     GLint view_pos_loc = glGetUniformLocation(program, "view_pos");
 
@@ -944,6 +1036,7 @@ int main()
 
     // Направленный свет вечернего неба: параметры постоянные, задаются один раз
     glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "diffuse_map"), 0);   // текстура берётся из блока 0
     glUniform3f(glGetUniformLocation(program, "dir_light.direction"), -0.5f, -0.8f, -0.3f);
     glUniform3f(glGetUniformLocation(program, "dir_light.ambient"), 0.12f, 0.13f, 0.18f);
     glUniform3f(glGetUniformLocation(program, "dir_light.diffuse"), 0.35f, 0.40f, 0.55f);
@@ -1066,14 +1159,14 @@ int main()
         upload_spot_lights(spot_lights, spot_light_locs, num_spot_lights_loc);
 
         // ---------- Отрисовка ----------
-        draw_static_scene(meshes.cube, u);
+        draw_static_scene(meshes.cube, textures, u);
         draw_street_lamp(lamp1, meshes, u);
         draw_street_lamp(lamp2, meshes, u);
         draw_barrier(barrier1, test_angle, meshes, u);
         draw_barrier(barrier2, test_angle, meshes, u);
         draw_signal(signal1, test_lit, meshes, u);
         draw_signal(signal2, test_lit, meshes, u);
-        draw_booth(booth, meshes, u);
+        draw_booth(booth, meshes, textures, u);
         draw_car(car_root, test_steer, 0.0f, glm::vec3(0.15f, 0.35f, 0.70f), meshes, u);
         draw_train(train_root, 0.0f, meshes, u);
 
