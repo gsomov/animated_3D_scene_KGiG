@@ -1,11 +1,15 @@
 #version 400
 
-// Цвет объекта, задаётся из программы
+// Нормаль, интерполированная между вершинами
+in vec3 v_normal;
+
+// Цвет объекта (на этом шаге не используется)
 uniform vec3 colour;
 
 out vec4 frag_colour;
 
 void main()
 {
-    frag_colour = vec4(colour, 1.0);
+    // Проверка нормалей: |nx|, |ny|, |nz| выводятся как R, G, B
+    frag_colour = vec4(abs(normalize(v_normal)), 1.0);
 }

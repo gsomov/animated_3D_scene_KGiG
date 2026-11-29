@@ -81,6 +81,103 @@ GLuint create_program(const char* vert_path, const char* frag_path)
     return program;
 }
 
+// Геометрический объект: массив вершин и число индексов для отрисовки
+struct Mesh
+{
+    GLuint vao;
+    GLsizei index_count;
+};
+
+// Адреса uniform-переменных, общие для всех объектов
+struct Uniforms
+{
+    GLint model;
+    GLint normal_matrix;
+    GLint colour;
+};
+
+// Создание куба 1x1x1 с центром в начале координат.
+// 24 вершины (по 4 на грань, у каждой грани своя нормаль) и 36 индексов.
+Mesh create_cube()
+{
+    // На вершину 6 чисел: x, y, z, nx, ny, nz
+    float vertices[] = {
+        // передняя грань (z = +0.5), нормаль (0, 0, 1)
+        -0.5f,-0.5f, 0.5f,  0, 0, 1,    0.5f,-0.5f, 0.5f,  0, 0, 1,
+         0.5f, 0.5f, 0.5f,  0, 0, 1,   -0.5f, 0.5f, 0.5f,  0, 0, 1,
+         // задняя грань (z = -0.5), нормаль (0, 0, -1)
+          0.5f,-0.5f,-0.5f,  0, 0,-1,   -0.5f,-0.5f,-0.5f,  0, 0,-1,
+         -0.5f, 0.5f,-0.5f,  0, 0,-1,    0.5f, 0.5f,-0.5f,  0, 0,-1,
+         // левая грань (x = -0.5), нормаль (-1, 0, 0)
+         -0.5f,-0.5f,-0.5f, -1, 0, 0,   -0.5f,-0.5f, 0.5f, -1, 0, 0,
+         -0.5f, 0.5f, 0.5f, -1, 0, 0,   -0.5f, 0.5f,-0.5f, -1, 0, 0,
+         // правая грань (x = +0.5), нормаль (1, 0, 0)
+          0.5f,-0.5f, 0.5f,  1, 0, 0,    0.5f,-0.5f,-0.5f,  1, 0, 0,
+          0.5f, 0.5f,-0.5f,  1, 0, 0,    0.5f, 0.5f, 0.5f,  1, 0, 0,
+          // верхняя грань (y = +0.5), нормаль (0, 1, 0)
+          -0.5f, 0.5f, 0.5f,  0, 1, 0,    0.5f, 0.5f, 0.5f,  0, 1, 0,
+           0.5f, 0.5f,-0.5f,  0, 1, 0,   -0.5f, 0.5f,-0.5f,  0, 1, 0,
+           // нижняя грань (y = -0.5), нормаль (0, -1, 0)
+           -0.5f,-0.5f,-0.5f,  0,-1, 0,    0.5f,-0.5f,-0.5f,  0,-1, 0,
+            0.5f,-0.5f, 0.5f,  0,-1, 0,   -0.5f,-0.5f, 0.5f,  0,-1, 0
+    };
+
+    // Каждая грань из двух треугольников: (0, 1, 2) и (0, 2, 3) внутри четвёрки вершин
+    unsigned int indices[36];
+    for (int face = 0; face < 6; face++)
+    {
+        unsigned int first = face * 4;
+        indices[face * 6 + 0] = first + 0;
+        indices[face * 6 + 1] = first + 1;
+        indices[face * 6 + 2] = first + 2;
+        indices[face * 6 + 3] = first + 0;
+        indices[face * 6 + 4] = first + 2;
+        indices[face * 6 + 5] = first + 3;
+    }
+
+    Mesh mesh;
+    mesh.index_count = 36;
+
+    glGenVertexArrays(1, &mesh.vao);
+    glBindVertexArray(mesh.vao);
+
+    // Буфер вершин
+    GLuint vbo = 0;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+
+    // Буфер индексов; запоминается внутри VAO, пока VAO привязан
+    GLuint ebo = 0;
+    glGenBuffers(1, &ebo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+
+    // Атрибут 0 — координаты: шаг 6 чисел, смещение 0
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
+    // Атрибут 1 — нормаль: шаг 6 чисел, смещение 3 числа
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
+
+    glBindVertexArray(0);
+    return mesh;
+}
+
+// Отрисовка объекта с заданной матрицей модели и цветом
+void draw_mesh(const Mesh& mesh, const glm::mat4& model, const glm::vec3& colour, const Uniforms& u)
+{
+    // Матрица нормалей: обратная и транспонированная к левой верхней части 3x3 матрицы модели
+    glm::mat3 normal_matrix = glm::transpose(glm::inverse(glm::mat3(model)));
+
+    glUniformMatrix4fv(u.model, 1, GL_FALSE, glm::value_ptr(model));
+    glUniformMatrix3fv(u.normal_matrix, 1, GL_FALSE, glm::value_ptr(normal_matrix));
+    glUniform3fv(u.colour, 1, glm::value_ptr(colour));
+
+    glBindVertexArray(mesh.vao);
+    glDrawElements(GL_TRIANGLES, mesh.index_count, GL_UNSIGNED_INT, 0);
+}
+
 // Закрытие окна по клавише Esc
 void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods)
 {
@@ -134,60 +231,16 @@ int main()
     printf("Renderer: %s\n", glGetString(GL_RENDERER));
     printf("OpenGL version supported %s\n", glGetString(GL_VERSION));
 
-    // Вершины: куб 1x1x1 с центром в начале координат (36 вершин),
-    // затем земля 20x20 м в плоскости y = 0 (6 вершин)
-    float points[] = {
-        // передняя грань (z = +0.5)
-        -0.5f,-0.5f, 0.5f,   0.5f,-0.5f, 0.5f,   0.5f, 0.5f, 0.5f,
-        -0.5f,-0.5f, 0.5f,   0.5f, 0.5f, 0.5f,  -0.5f, 0.5f, 0.5f,
-        // задняя грань (z = -0.5)
-         0.5f,-0.5f,-0.5f,  -0.5f,-0.5f,-0.5f,  -0.5f, 0.5f,-0.5f,
-         0.5f,-0.5f,-0.5f,  -0.5f, 0.5f,-0.5f,   0.5f, 0.5f,-0.5f,
-         // левая грань (x = -0.5)
-         -0.5f,-0.5f,-0.5f,  -0.5f,-0.5f, 0.5f,  -0.5f, 0.5f, 0.5f,
-         -0.5f,-0.5f,-0.5f,  -0.5f, 0.5f, 0.5f,  -0.5f, 0.5f,-0.5f,
-         // правая грань (x = +0.5)
-          0.5f,-0.5f, 0.5f,   0.5f,-0.5f,-0.5f,   0.5f, 0.5f,-0.5f,
-          0.5f,-0.5f, 0.5f,   0.5f, 0.5f,-0.5f,   0.5f, 0.5f, 0.5f,
-          // верхняя грань (y = +0.5)
-          -0.5f, 0.5f, 0.5f,   0.5f, 0.5f, 0.5f,   0.5f, 0.5f,-0.5f,
-          -0.5f, 0.5f, 0.5f,   0.5f, 0.5f,-0.5f,  -0.5f, 0.5f,-0.5f,
-          // нижняя грань (y = -0.5)
-          -0.5f,-0.5f,-0.5f,   0.5f,-0.5f,-0.5f,   0.5f,-0.5f, 0.5f,
-          -0.5f,-0.5f,-0.5f,   0.5f,-0.5f, 0.5f,  -0.5f,-0.5f, 0.5f,
-          // земля (y = 0)
-          -10.0f, 0.0f, 10.0f,  10.0f, 0.0f, 10.0f,  10.0f, 0.0f,-10.0f,
-          -10.0f, 0.0f, 10.0f,  10.0f, 0.0f,-10.0f, -10.0f, 0.0f,-10.0f
-    };
-
-    // Буфер вершин (VBO)
-    GLuint vbo = 0;
-    glGenBuffers(1, &vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(points), points, GL_STATIC_DRAW);
-
-    // Массив вершин (VAO): атрибут 0, по 3 float на вершину
-    GLuint vao = 0;
-    glGenVertexArrays(1, &vao);
-    glBindVertexArray(vao);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, NULL);
+    // Геометрия сцены
+    Mesh cube = create_cube();
 
     // Адреса uniform-переменных шейдера
-    GLint model_loc = glGetUniformLocation(program, "model");
     GLint view_loc = glGetUniformLocation(program, "view");
     GLint proj_loc = glGetUniformLocation(program, "proj");
-    GLint colour_loc = glGetUniformLocation(program, "colour");
-
-    // Цвета граней куба: передняя, задняя, левая, правая, верхняя, нижняя
-    glm::vec3 face_colours[6] = {
-        glm::vec3(0.85f, 0.25f, 0.25f),
-        glm::vec3(0.25f, 0.65f, 0.85f),
-        glm::vec3(0.30f, 0.80f, 0.35f),
-        glm::vec3(0.90f, 0.75f, 0.20f),
-        glm::vec3(0.90f, 0.90f, 0.90f),
-        glm::vec3(0.40f, 0.40f, 0.40f)
-    };
+    Uniforms u;
+    u.model = glGetUniformLocation(program, "model");
+    u.normal_matrix = glGetUniformLocation(program, "normal_matrix");
+    u.colour = glGetUniformLocation(program, "colour");
 
     // Орбитальная камера: угол на круге, радиус круга, высота над землёй
     float cam_angle = 0.8f;                       // радианы
@@ -232,22 +285,14 @@ int main()
         glUseProgram(program);
         glUniformMatrix4fv(view_loc, 1, GL_FALSE, glm::value_ptr(view));
         glUniformMatrix4fv(proj_loc, 1, GL_FALSE, glm::value_ptr(proj));
-        glBindVertexArray(vao);
+        // Земля: куб, сплющенный до плиты 20 x 0.1 x 20 м, верх плиты на уровне y = 0
+        glm::mat4 ground_model = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -0.05f, 0.0f))
+            * glm::scale(glm::mat4(1.0f), glm::vec3(20.0f, 0.1f, 20.0f));
+        draw_mesh(cube, ground_model, glm::vec3(0.18f, 0.28f, 0.18f), u);
 
-        // Земля: матрица модели единичная, объект стоит как задан
-        glm::mat4 model(1.0f);
-        glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(model));
-        glUniform3f(colour_loc, 0.18f, 0.28f, 0.18f);
-        glDrawArrays(GL_TRIANGLES, 36, 6);
-
-        // Куб: поднят на 0.5 м, чтобы стоять на земле, каждая грань своим цветом
-        model = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.5f, 0.0f));
-        glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(model));
-        for (int i = 0; i < 6; i++)
-        {
-            glUniform3fv(colour_loc, 1, glm::value_ptr(face_colours[i]));
-            glDrawArrays(GL_TRIANGLES, i * 6, 6);
-        }
+        // Куб 1x1x1, стоящий на земле
+        glm::mat4 cube_model = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.5f, 0.0f));
+        draw_mesh(cube, cube_model, glm::vec3(0.8f, 0.8f, 0.8f), u);
 
         glfwSwapBuffers(window);
         glfwPollEvents();
