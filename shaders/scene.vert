@@ -11,11 +11,14 @@ uniform mat4 proj;
 // Матрица для поворота нормалей в мировую систему
 uniform mat3 normal_matrix;
 
-// Нормаль в мировой системе, передаётся во фрагментный шейдер
-out vec3 v_normal;
+// Данные для освещения, передаются во фрагментный шейдер
+out vec3 v_world_pos;   // положение точки в мире
+out vec3 v_normal;      // нормаль в мире
 
 void main()
 {
+    vec4 world_pos = model * vec4(position, 1.0);
+    v_world_pos = world_pos.xyz;
     v_normal = normal_matrix * normal;
-    gl_Position = proj * view * model * vec4(position, 1.0);
+    gl_Position = proj * view * world_pos;
 }

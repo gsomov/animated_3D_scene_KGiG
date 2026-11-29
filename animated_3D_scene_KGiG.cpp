@@ -8,6 +8,9 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
+#include <iterator>
+#include <glm/gtc/constants.hpp>
 
 // Загрузка шейдера из файла и его компиляция.
 // Возвращает номер шейдера или 0 при ошибке.
@@ -96,6 +99,47 @@ struct Uniforms
     GLint colour;
 };
 
+// Набор базовых фигур, из которых собираются все объекты сцены
+struct Meshes
+{
+    Mesh cube;
+    Mesh cylinder;
+    Mesh sphere;
+};
+
+// Создание объекта из готовых массивов вершин и индексов.
+// Формат вершины: x, y, z, nx, ny, nz (6 чисел).
+Mesh create_mesh(const std::vector<float>& vertices, const std::vector<unsigned int>& indices)
+{
+    Mesh mesh;
+    mesh.index_count = (GLsizei)indices.size();
+
+    glGenVertexArrays(1, &mesh.vao);
+    glBindVertexArray(mesh.vao);
+
+    // Буфер вершин
+    GLuint vbo = 0;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), vertices.data(), GL_STATIC_DRAW);
+
+    // Буфер индексов; запоминается внутри VAO, пока VAO привязан
+    GLuint ebo = 0;
+    glGenBuffers(1, &ebo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(unsigned int), indices.data(), GL_STATIC_DRAW);
+
+    // Атрибут 0 — координаты: шаг 6 чисел, смещение 0
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
+    // Атрибут 1 — нормаль: шаг 6 чисел, смещение 3 числа
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
+
+    glBindVertexArray(0);
+    return mesh;
+}
+
 // Создание куба 1x1x1 с центром в начале координат.
 // 24 вершины (по 4 на грань, у каждой грани своя нормаль) и 36 индексов.
 Mesh create_cube()
@@ -135,33 +179,89 @@ Mesh create_cube()
         indices[face * 6 + 5] = first + 3;
     }
 
-    Mesh mesh;
-    mesh.index_count = 36;
+    return create_mesh(std::vector<float>(std::begin(vertices), std::end(vertices)),
+        std::vector<unsigned int>(std::begin(indices), std::end(indices)));
+}
 
-    glGenVertexArrays(1, &mesh.vao);
-    glBindVertexArray(mesh.vao);
+// Создание цилиндра: радиус 0.5, высота 1, ось вдоль Y, центр в начале координат.
+// segments — число граней боковой поверхности (чем больше, тем круглее).
+Mesh create_cylinder(int segments)
+{
+    std::vector<float> v;
+    std::vector<unsigned int> idx;
+    const float R = 0.5f;
+    const float H = 0.5f;   // половина высоты
 
-    // Буфер вершин
-    GLuint vbo = 0;
-    glGenBuffers(1, &vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    // Боковая поверхность: кольцо снизу и кольцо сверху, нормаль от оси
+    for (int j = 0; j <= segments; j++)
+    {
+        float theta = glm::two_pi<float>() * j / segments;
+        float c = cos(theta), s = sin(theta);
+        v.insert(v.end(), { R * c, -H, R * s,   c, 0.0f, s });   // нижняя вершина
+        v.insert(v.end(), { R * c,  H, R * s,   c, 0.0f, s });   // верхняя вершина
+    }
+    for (int j = 0; j < segments; j++)
+    {
+        unsigned int bottom = j * 2, top = j * 2 + 1;
+        unsigned int bottom_next = bottom + 2, top_next = top + 2;
+        idx.insert(idx.end(), { top, top_next, bottom });
+        idx.insert(idx.end(), { top_next, bottom_next, bottom });
+    }
 
-    // Буфер индексов; запоминается внутри VAO, пока VAO привязан
-    GLuint ebo = 0;
-    glGenBuffers(1, &ebo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+    // Крышки: центр и отдельное кольцо с нормалью вверх (верхняя) или вниз (нижняя)
+    for (int cap = 0; cap < 2; cap++)
+    {
+        float y = (cap == 0) ? H : -H;
+        float ny = (cap == 0) ? 1.0f : -1.0f;
+        unsigned int center = (unsigned int)(v.size() / 6);
+        v.insert(v.end(), { 0.0f, y, 0.0f,   0.0f, ny, 0.0f });
+        for (int j = 0; j <= segments; j++)
+        {
+            float theta = glm::two_pi<float>() * j / segments;
+            v.insert(v.end(), { R * cos(theta), y, R * sin(theta),   0.0f, ny, 0.0f });
+        }
+        for (int j = 0; j < segments; j++)
+        {
+            unsigned int a = center + 1 + j, b = a + 1;
+            if (cap == 0) idx.insert(idx.end(), { center, b, a });   // против часовой, если смотреть сверху
+            else          idx.insert(idx.end(), { center, a, b });   // против часовой, если смотреть снизу
+        }
+    }
+    return create_mesh(v, idx);
+}
 
-    // Атрибут 0 — координаты: шаг 6 чисел, смещение 0
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
-    // Атрибут 1 — нормаль: шаг 6 чисел, смещение 3 числа
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
+// Создание сферы: радиус 0.5, центр в начале координат.
+// stacks — число параллелей (поясов), slices — число меридианов.
+Mesh create_sphere(int stacks, int slices)
+{
+    std::vector<float> v;
+    std::vector<unsigned int> idx;
+    const float R = 0.5f;
 
-    glBindVertexArray(0);
-    return mesh;
+    for (int i = 0; i <= stacks; i++)
+    {
+        float phi = glm::pi<float>() * i / stacks;   // от 0 (верхний полюс) до pi (нижний)
+        float y = cos(phi);
+        float r = sin(phi);
+        for (int j = 0; j <= slices; j++)
+        {
+            float theta = glm::two_pi<float>() * j / slices;
+            float nx = r * cos(theta), nz = r * sin(theta);
+            // Нормаль сферы направлена от центра: координата, делённая на радиус
+            v.insert(v.end(), { R * nx, R * y, R * nz,   nx, y, nz });
+        }
+    }
+    for (int i = 0; i < stacks; i++)
+    {
+        for (int j = 0; j < slices; j++)
+        {
+            unsigned int a = i * (slices + 1) + j;   // вершина текущей параллели
+            unsigned int b = a + slices + 1;         // вершина под ней
+            idx.insert(idx.end(), { a, a + 1, b });
+            idx.insert(idx.end(), { a + 1, b + 1, b });
+        }
+    }
+    return create_mesh(v, idx);
 }
 
 // Отрисовка объекта с заданной матрицей модели и цветом
@@ -176,6 +276,414 @@ void draw_mesh(const Mesh& mesh, const glm::mat4& model, const glm::vec3& colour
 
     glBindVertexArray(mesh.vao);
     glDrawElements(GL_TRIANGLES, mesh.index_count, GL_UNSIGNED_INT, 0);
+}
+
+// Матрица модели для бруска: куб 1x1x1 растягивается до размера size и ставится центром в center
+glm::mat4 box_model(const glm::vec3& center, const glm::vec3& size)
+{
+    return glm::translate(glm::mat4(1.0f), center) * glm::scale(glm::mat4(1.0f), size);
+}
+
+// Матрица модели для детали, повёрнутой вокруг своего центра:
+// сначала масштаб до size, затем поворот на angle_deg вокруг оси axis, затем перенос в center
+glm::mat4 rotated_model(const glm::vec3& center, const glm::vec3& axis, float angle_deg, const glm::vec3& size)
+{
+    return glm::translate(glm::mat4(1.0f), center)
+        * glm::rotate(glm::mat4(1.0f), glm::radians(angle_deg), axis)
+        * glm::scale(glm::mat4(1.0f), size);
+}
+
+// Неподвижная часть сцены: трава, железнодорожное полотно, дорога, настил переезда, разметка.
+// Дорога идёт вдоль оси X, пути — вдоль оси Z, переезд в начале координат.
+// Верх рельсов и верх дороги на одной высоте 0.32 м, поэтому машина едет без ступенек.
+// Полотно 240 м, чтобы поезд успевал подъехать издалека и уехать целиком.
+void draw_static_scene(const Mesh& cube, const Uniforms& u)
+{
+    const glm::vec3 GRASS(0.16f, 0.26f, 0.15f);
+    const glm::vec3 BALLAST(0.42f, 0.40f, 0.37f);
+    const glm::vec3 SLEEPER(0.30f, 0.22f, 0.16f);
+    const glm::vec3 RAIL(0.60f, 0.60f, 0.63f);
+    const glm::vec3 ASPHALT(0.22f, 0.22f, 0.24f);
+    const glm::vec3 DECK(0.14f, 0.14f, 0.15f);
+    const glm::vec3 MARKING(0.85f, 0.85f, 0.85f);
+
+    // Трава 240 x 240 м: верх на уровне y = 0
+    draw_mesh(cube, box_model(glm::vec3(0.0f, -0.05f, 0.0f), glm::vec3(240.0f, 0.1f, 240.0f)), GRASS, u);
+
+    // Щебёночный балласт под путями
+    draw_mesh(cube, box_model(glm::vec3(0.0f, 0.05f, 0.0f), glm::vec3(3.6f, 0.1f, 240.0f)), BALLAST, u);
+
+    // Шпалы с шагом 0.6 м; под настилом переезда (|z| < 3.5 м) не рисуются
+    for (int i = 0; i < 400; i++)
+    {
+        float z = -119.7f + i * 0.6f;
+        if (fabs(z) < 3.5f + 0.11f)
+            continue;
+        draw_mesh(cube, box_model(glm::vec3(0.0f, 0.12f, z), glm::vec3(2.7f, 0.12f, 0.22f)), SLEEPER, u);
+    }
+
+    // Рельсы: колея 1520 мм между внутренними гранями, верх на высоте 0.32 м
+    draw_mesh(cube, box_model(glm::vec3(-0.795f, 0.25f, 0.0f), glm::vec3(0.07f, 0.14f, 240.0f)), RAIL, u);
+    draw_mesh(cube, box_model(glm::vec3(0.795f, 0.25f, 0.0f), glm::vec3(0.07f, 0.14f, 240.0f)), RAIL, u);
+
+    // Дорога на насыпи 0.32 м: два участка по обе стороны от путей, от 2.2 до 120 м
+    draw_mesh(cube, box_model(glm::vec3(-61.1f, 0.16f, 0.0f), glm::vec3(117.8f, 0.32f, 7.0f)), ASPHALT, u);
+    draw_mesh(cube, box_model(glm::vec3(61.1f, 0.16f, 0.0f), glm::vec3(117.8f, 0.32f, 7.0f)), ASPHALT, u);
+
+    // Плиты настила переезда; между плитами и рельсами щели по 3 см
+    draw_mesh(cube, box_model(glm::vec3(-1.53f, 0.16f, 0.0f), glm::vec3(1.34f, 0.32f, 7.0f)), DECK, u);
+    draw_mesh(cube, box_model(glm::vec3(0.0f, 0.16f, 0.0f), glm::vec3(1.46f, 0.32f, 7.0f)), DECK, u);
+    draw_mesh(cube, box_model(glm::vec3(1.53f, 0.16f, 0.0f), glm::vec3(1.34f, 0.32f, 7.0f)), DECK, u);
+
+    // Прерывистая осевая линия: штрихи 2 м через 2 м, на переезде не рисуется
+    for (int i = 0; i < 60; i++)
+    {
+        float x = -119.0f + i * 4.0f;
+        if (fabs(x) < 3.2f)
+            continue;
+        draw_mesh(cube, box_model(glm::vec3(x, 0.325f, 0.0f), glm::vec3(2.0f, 0.01f, 0.12f)), MARKING, u);
+    }
+
+    // Сплошные линии по краям проезжей части
+    for (int side = -1; side <= 1; side += 2)
+    {
+        draw_mesh(cube, box_model(glm::vec3(-61.2f, 0.325f, side * 3.3f), glm::vec3(117.6f, 0.01f, 0.12f)), MARKING, u);
+        draw_mesh(cube, box_model(glm::vec3(61.2f, 0.325f, side * 3.3f), glm::vec3(117.6f, 0.01f, 0.12f)), MARKING, u);
+    }
+}
+
+// Уличный фонарь. Части заданы относительно корня: основание фонаря в точке (0, 0, 0),
+// столб вдоль оси Y, кронштейн вдоль оси +X. root ставит фонарь в мир.
+void draw_street_lamp(const glm::mat4& root, const Meshes& m, const Uniforms& u)
+{
+    const glm::vec3 METAL(0.35f, 0.37f, 0.40f);
+    const glm::vec3 LENS(0.95f, 0.90f, 0.75f);
+
+    // Основание: невысокий широкий цилиндр
+    draw_mesh(m.cylinder, root * box_model(glm::vec3(0.0f, 0.2f, 0.0f), glm::vec3(0.3f, 0.4f, 0.3f)), METAL, u);
+    // Столб: от 0.4 до 6.0 м
+    draw_mesh(m.cylinder, root * box_model(glm::vec3(0.0f, 3.2f, 0.0f), glm::vec3(0.16f, 5.6f, 0.16f)), METAL, u);
+    // Кронштейн: от столба на 1.6 м в сторону +X
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.8f, 6.0f, 0.0f), glm::vec3(1.6f, 0.1f, 0.1f)), METAL, u);
+    // Корпус светильника на конце кронштейна
+    draw_mesh(m.cylinder, root * box_model(glm::vec3(1.5f, 5.85f, 0.0f), glm::vec3(0.5f, 0.2f, 0.5f)), METAL, u);
+    // Рассеиватель под корпусом: сплюснутая сфера
+    draw_mesh(m.sphere, root * box_model(glm::vec3(1.5f, 5.75f, 0.0f), glm::vec3(0.44f, 0.16f, 0.44f)), LENS, u);
+}
+
+// Шлагбаум. Корень — основание тумбы в точке (0, 0, 0); стрела вдоль оси +Z.
+// open_deg — угол подъёма стрелы: 0 — закрыт (горизонтально), 80 — открыт.
+void draw_barrier(const glm::mat4& root, float open_deg, const Meshes& m, const Uniforms& u)
+{
+    const glm::vec3 HOUSING(0.80f, 0.80f, 0.78f);
+    const glm::vec3 DARK(0.25f, 0.25f, 0.27f);
+    const glm::vec3 RED(0.80f, 0.12f, 0.10f);
+    const glm::vec3 WHITE(0.92f, 0.92f, 0.92f);
+
+    // Тумба привода
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 0.6f, 0.0f), glm::vec3(0.45f, 1.2f, 0.45f)), HOUSING, u);
+
+    // Шарнир сбоку от тумбы на высоте 1 м; поворот вокруг оси X.
+    // Положительный угол вокруг X опускает конец +Z, поэтому для подъёма угол отрицательный.
+    glm::mat4 pivot = root
+        * glm::translate(glm::mat4(1.0f), glm::vec3(0.3f, 1.0f, 0.0f))
+        * glm::rotate(glm::mat4(1.0f), glm::radians(-open_deg), glm::vec3(1.0f, 0.0f, 0.0f));
+
+    // Ось шарнира, соединяющая стрелу с тумбой
+    draw_mesh(m.cube, pivot * box_model(glm::vec3(-0.06f, 0.0f, 0.0f), glm::vec3(0.2f, 0.12f, 0.12f)), DARK, u);
+
+    // Стрела: 8 полос по 0.5 м, красные и белые через одну, от 0.15 до 4.15 м от шарнира
+    for (int i = 0; i < 8; i++)
+    {
+        glm::vec3 colour = (i % 2 == 0) ? RED : WHITE;
+        draw_mesh(m.cube, pivot * box_model(glm::vec3(0.0f, 0.0f, 0.4f + i * 0.5f), glm::vec3(0.1f, 0.1f, 0.5f)), colour, u);
+    }
+
+    // Противовес с другой стороны от шарнира
+    draw_mesh(m.cube, pivot * box_model(glm::vec3(0.0f, 0.0f, -0.45f), glm::vec3(0.14f, 0.25f, 0.5f)), DARK, u);
+
+    // Красный фонарик на конце стрелы
+    draw_mesh(m.sphere, pivot * box_model(glm::vec3(0.0f, 0.09f, 4.05f), glm::vec3(0.1f, 0.08f, 0.1f)), RED, u);
+}
+
+// Светофор переезда. Корень — основание столба; лицо светофора смотрит по локальной оси +Z.
+// lit: -1 — оба фонаря погашены, 0 — горит левый, 1 — горит правый.
+// Светофор переезда (по образцу ГОСТ Р 52282) со знаком 1.3.1 «Однопутная железная дорога».
+// Корень — основание столба; лицо светофора смотрит по локальной оси +Z.
+// lit: -1 — оба фонаря погашены, 0 — горит левый, 1 — горит правый.
+void draw_signal(const glm::mat4& root, int lit, const Meshes& m, const Uniforms& u)
+{
+    const glm::vec3 GREY(0.72f, 0.72f, 0.72f);
+    const glm::vec3 BLACK(0.06f, 0.06f, 0.06f);
+    const glm::vec3 RED_ON(1.0f, 0.15f, 0.10f);
+    const glm::vec3 RED_OFF(0.25f, 0.03f, 0.03f);
+    const glm::vec3 SIGN_RED(0.85f, 0.10f, 0.10f);
+    const glm::vec3 WHITE(0.95f, 0.95f, 0.95f);
+    const glm::vec3 AXIS_X(1.0f, 0.0f, 0.0f);
+    const glm::vec3 AXIS_Z(0.0f, 0.0f, 1.0f);
+
+    // Столб высотой 3.3 м и опорная плита
+    draw_mesh(m.cylinder, root * box_model(glm::vec3(0.0f, 1.65f, 0.0f), glm::vec3(0.12f, 3.3f, 0.12f)), GREY, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 0.02f, 0.0f), glm::vec3(0.3f, 0.04f, 0.3f)), GREY, u);
+
+    // Релейная коробка на верху столба между фонарями
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 3.25f, 0.0f), glm::vec3(0.22f, 0.55f, 0.14f)), GREY, u);
+
+    // Кронштейн: горизонтальная перекладина под фонарями
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 2.95f, 0.0f), glm::vec3(1.0f, 0.05f, 0.05f)), GREY, u);
+
+    for (int side = 0; side < 2; side++)
+    {
+        float x = (side == 0) ? -0.45f : 0.45f;
+        glm::vec3 lens_colour = (lit == side) ? RED_ON : RED_OFF;
+
+        // Вертикальная стойка кронштейна от перекладины до фонаря
+        draw_mesh(m.cube, root * box_model(glm::vec3(x, 3.03f, 0.0f), glm::vec3(0.05f, 0.16f, 0.05f)), GREY, u);
+        // Корпус фонаря: чёрный диск, ось вдоль +Z
+        draw_mesh(m.cylinder, root * rotated_model(glm::vec3(x, 3.32f, 0.0f), AXIS_X, 90.0f, glm::vec3(0.46f, 0.10f, 0.46f)), BLACK, u);
+        // Линза перед корпусом
+        draw_mesh(m.cylinder, root * rotated_model(glm::vec3(x, 3.32f, 0.07f), AXIS_X, 90.0f, glm::vec3(0.30f, 0.04f, 0.30f)), lens_colour, u);
+        // Козырёк над линзой
+        draw_mesh(m.cube, root * box_model(glm::vec3(x, 3.50f, 0.14f), glm::vec3(0.32f, 0.03f, 0.18f)), BLACK, u);
+    }
+
+    // Знак 1.3.1 под фонарями: две доски крест-накрест под углом +-45 градусов к горизонту.
+    // Каждая доска — красный слой и поверх него более узкий белый, так получается красная кайма.
+    const glm::vec3 SIGN_CENTER(0.0f, 2.25f, 0.0f);
+    for (int k = 0; k < 2; k++)
+    {
+        float angle = (k == 0) ? 45.0f : -45.0f;
+        draw_mesh(m.cube, root * rotated_model(SIGN_CENTER + glm::vec3(0.0f, 0.0f, 0.08f), AXIS_Z, angle, glm::vec3(1.25f, 0.24f, 0.02f)), SIGN_RED, u);
+        draw_mesh(m.cube, root * rotated_model(SIGN_CENTER + glm::vec3(0.0f, 0.0f, 0.10f), AXIS_Z, angle, glm::vec3(1.13f, 0.12f, 0.02f)), WHITE, u);
+    }
+}
+
+// Будка дежурного по переезду. Корень — центр основания; окно на передней стене (локальная +Z).
+void draw_booth(const glm::mat4& root, const Meshes& m, const Uniforms& u)
+{
+    const glm::vec3 CONCRETE(0.50f, 0.50f, 0.50f);
+    const glm::vec3 WALL(0.62f, 0.55f, 0.45f);
+    const glm::vec3 ROOF(0.25f, 0.20f, 0.18f);
+    const glm::vec3 DOOR(0.35f, 0.25f, 0.18f);
+    const glm::vec3 WINDOW(0.55f, 0.70f, 0.85f);
+
+    // Фундамент
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 0.1f, 0.0f), glm::vec3(2.8f, 0.2f, 2.8f)), CONCRETE, u);
+    // Стены: от 0.2 до 2.6 м
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 1.4f, 0.0f), glm::vec3(2.6f, 2.4f, 2.6f)), WALL, u);
+    // Крыша со свесом 0.3 м
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 2.7f, 0.0f), glm::vec3(3.2f, 0.2f, 3.2f)), ROOF, u);
+    // Окно на переезд (позже станет прозрачным стеклом) и подоконник
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 1.6f, 1.31f), glm::vec3(1.4f, 0.9f, 0.05f)), WINDOW, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 1.12f, 1.36f), glm::vec3(1.5f, 0.06f, 0.12f)), CONCRETE, u);
+    // Дверь на боковой стене (локальная +X)
+    draw_mesh(m.cube, root * box_model(glm::vec3(1.31f, 1.2f, 0.3f), glm::vec3(0.05f, 2.0f, 0.9f)), DOOR, u);
+}
+
+// Легковой автомобиль. Корень — точка на дороге под центром машины; перед смотрит по локальной +X.
+// steer_deg — угол поворота передних колёс (влево положительный),
+// spin_deg — угол проворота колёс при качении,
+// body_colour — цвет кузова.
+void draw_car(const glm::mat4& root, float steer_deg, float spin_deg, const glm::vec3& body_colour,
+    const Meshes& m, const Uniforms& u)
+{
+    const glm::vec3 DARK(0.08f, 0.08f, 0.09f);
+    const glm::vec3 GLASS(0.45f, 0.60f, 0.70f);
+    const glm::vec3 SEAT(0.15f, 0.12f, 0.10f);
+    const glm::vec3 HEAD(0.95f, 0.92f, 0.80f);
+    const glm::vec3 TAIL(0.70f, 0.05f, 0.05f);
+    const glm::vec3 PLATE(0.92f, 0.92f, 0.92f);
+    const glm::vec3 TYRE(0.06f, 0.06f, 0.06f);
+    const glm::vec3 RIM(0.60f, 0.60f, 0.62f);
+    const glm::vec3 AXIS_X(1.0f, 0.0f, 0.0f);
+    const glm::vec3 AXIS_Y(0.0f, 1.0f, 0.0f);
+    const glm::vec3 AXIS_Z(0.0f, 0.0f, 1.0f);
+
+    // Нижняя часть кузова с колёсными арками: от 0.3 до 0.95 м над дорогой.
+    // Середина между осями и свесы — на всю высоту, над колёсами — только крылья (выше 0.70 м).
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 0.625f, 0.0f), glm::vec3(2.0f, 0.65f, 1.8f)), body_colour, u);  // середина
+    draw_mesh(m.cube, root * box_model(glm::vec3(1.9f, 0.625f, 0.0f), glm::vec3(0.4f, 0.65f, 1.8f)), body_colour, u);  // передний свес
+    draw_mesh(m.cube, root * box_model(glm::vec3(-1.9f, 0.625f, 0.0f), glm::vec3(0.4f, 0.65f, 1.8f)), body_colour, u);  // задний свес
+    for (int k = -1; k <= 1; k += 2)
+    {
+        float x = k * 1.35f;   // над передней (k = 1) и задней (k = -1) осью
+        // Крыло над колёсами
+        draw_mesh(m.cube, root * box_model(glm::vec3(x, 0.825f, 0.0f), glm::vec3(0.7f, 0.25f, 1.8f)), body_colour, u);
+        // Тёмная колёсная ниша между колёсами одной оси
+        draw_mesh(m.cube, root * box_model(glm::vec3(x, 0.5f, 0.0f), glm::vec3(0.7f, 0.4f, 1.0f)), DARK, u);
+    }
+
+    // Салон: крыша и четыре стойки (непрозрачные)
+    draw_mesh(m.cube, root * box_model(glm::vec3(-0.2f, 1.42f, 0.0f), glm::vec3(2.0f, 0.06f, 1.6f)), body_colour, u);
+    for (int i = 0; i < 4; i++)
+    {
+        float x = (i < 2) ? 0.75f : -1.15f;
+        float z = (i % 2 == 0) ? 0.76f : -0.76f;
+        draw_mesh(m.cube, root * box_model(glm::vec3(x, 1.185f, z), glm::vec3(0.08f, 0.47f, 0.08f)), body_colour, u);
+    }
+
+    // Сиденья внутри салона (будут видны, когда стёкла станут прозрачными)
+    for (int side = -1; side <= 1; side += 2)
+    {
+        draw_mesh(m.cube, root * box_model(glm::vec3(0.25f, 1.05f, side * 0.4f), glm::vec3(0.5f, 0.2f, 0.5f)), SEAT, u);
+        draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 1.2f, side * 0.4f), glm::vec3(0.12f, 0.45f, 0.5f)), SEAT, u);
+    }
+    draw_mesh(m.cube, root * box_model(glm::vec3(-0.8f, 1.15f, 0.0f), glm::vec3(0.12f, 0.4f, 1.3f)), SEAT, u);
+
+    // Стёкла салона одним блоком (на этапе 5 станут прозрачными)
+    draw_mesh(m.cube, root * box_model(glm::vec3(-0.2f, 1.185f, 0.0f), glm::vec3(1.9f, 0.47f, 1.52f)), GLASS, u);
+
+    // Бамперы, решётка радиатора, номерные знаки
+    draw_mesh(m.cube, root * box_model(glm::vec3(2.12f, 0.45f, 0.0f), glm::vec3(0.08f, 0.18f, 1.84f)), DARK, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(-2.12f, 0.45f, 0.0f), glm::vec3(0.08f, 0.18f, 1.84f)), DARK, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(2.11f, 0.72f, 0.0f), glm::vec3(0.03f, 0.16f, 0.7f)), DARK, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(2.17f, 0.45f, 0.0f), glm::vec3(0.02f, 0.11f, 0.52f)), PLATE, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(-2.17f, 0.45f, 0.0f), glm::vec3(0.02f, 0.11f, 0.52f)), PLATE, u);
+
+    // Фары спереди и стоп-сигналы сзади
+    for (int side = -1; side <= 1; side += 2)
+    {
+        draw_mesh(m.cube, root * box_model(glm::vec3(2.11f, 0.75f, side * 0.62f), glm::vec3(0.04f, 0.14f, 0.36f)), HEAD, u);
+        draw_mesh(m.cube, root * box_model(glm::vec3(-2.11f, 0.78f, side * 0.65f), glm::vec3(0.04f, 0.12f, 0.30f)), TAIL, u);
+    }
+
+    // Колёса: оси на +-1.35 м от центра, колея +-0.8 м, радиус 0.32 м
+    for (int i = 0; i < 4; i++)
+    {
+        bool front = (i < 2);
+        float x = front ? 1.35f : -1.35f;
+        float z = (i % 2 == 0) ? 0.8f : -0.8f;
+        float outer = (z > 0.0f) ? 1.0f : -1.0f;   // наружная сторона колеса
+
+        // Руль (только передние) поворачивает уже вращающееся колесо, поэтому стоит левее вращения.
+        // Качение вперёд (+X) — поворот вокруг оси Z на отрицательный угол.
+        glm::mat4 wheel = root
+            * glm::translate(glm::mat4(1.0f), glm::vec3(x, 0.32f, z))
+            * glm::rotate(glm::mat4(1.0f), glm::radians(front ? steer_deg : 0.0f), AXIS_Y)
+            * glm::rotate(glm::mat4(1.0f), glm::radians(-spin_deg), AXIS_Z);
+
+        // Шина: цилиндр, положенный осью вдоль Z
+        draw_mesh(m.cylinder, wheel * rotated_model(glm::vec3(0.0f), AXIS_X, 90.0f, glm::vec3(0.64f, 0.22f, 0.64f)), TYRE, u);
+        // Диск с наружной стороны
+        draw_mesh(m.cylinder, wheel * rotated_model(glm::vec3(0.0f, 0.0f, outer * 0.115f), AXIS_X, 90.0f, glm::vec3(0.36f, 0.02f, 0.36f)), RIM, u);
+        // Тёмная планка на диске, по ней видно вращение
+        draw_mesh(m.cube, wheel * box_model(glm::vec3(0.0f, 0.0f, outer * 0.127f), glm::vec3(0.3f, 0.05f, 0.01f)), DARK, u);
+    }
+}
+
+// Цвета подвижного состава
+const glm::vec3 TRAIN_DARK(0.12f, 0.12f, 0.13f);
+const glm::vec3 TRAIN_WHEEL(0.28f, 0.24f, 0.21f);
+
+// Тележка: рама и две колёсные пары. Корень — центр тележки на уровне верха рельсов.
+// spin_deg — угол проворота колёс; движение вперёд (+Z) — положительный поворот вокруг X.
+void draw_bogie(const glm::mat4& root, float spin_deg, const Meshes& m, const Uniforms& u)
+{
+    const glm::vec3 AXIS_X(1.0f, 0.0f, 0.0f);
+    const glm::vec3 AXIS_Z(0.0f, 0.0f, 1.0f);
+
+    // Боковины рамы снаружи колёс и поперечная балка
+    draw_mesh(m.cube, root * box_model(glm::vec3(-1.0f, 0.55f, 0.0f), glm::vec3(0.12f, 0.35f, 3.0f)), TRAIN_DARK, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(1.0f, 0.55f, 0.0f), glm::vec3(0.12f, 0.35f, 3.0f)), TRAIN_DARK, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 0.9f, 0.0f), glm::vec3(2.0f, 0.2f, 0.4f)), TRAIN_DARK, u);
+
+    // Колёсные пары через 2.4 м; центр колеса на 0.5 м над рельсом (диаметр 1 м)
+    for (int k = -1; k <= 1; k += 2)
+    {
+        glm::mat4 wheelset = root
+            * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.5f, k * 1.2f))
+            * glm::rotate(glm::mat4(1.0f), glm::radians(spin_deg), AXIS_X);
+
+        // Ось: цилиндр, положенный поперёк пути (поворот на 90 градусов вокруг Z)
+        draw_mesh(m.cylinder, wheelset * rotated_model(glm::vec3(0.0f), AXIS_Z, 90.0f, glm::vec3(0.16f, 1.9f, 0.16f)), TRAIN_DARK, u);
+        for (int side = -1; side <= 1; side += 2)
+        {
+            // Колесо над рельсом
+            draw_mesh(m.cylinder, wheelset * rotated_model(glm::vec3(side * 0.795f, 0.0f, 0.0f), AXIS_Z, 90.0f, glm::vec3(1.0f, 0.12f, 1.0f)), TRAIN_WHEEL, u);
+            // Тёмная планка на наружной стороне колеса, по ней видно вращение
+            draw_mesh(m.cube, wheelset * box_model(glm::vec3(side * 0.86f, 0.0f, 0.0f), glm::vec3(0.01f, 0.06f, 0.6f)), TRAIN_DARK, u);
+        }
+    }
+}
+
+// Буферы на торце: два цилиндра, положенные осью вдоль Z
+void draw_buffers(const glm::mat4& root, float z, const Meshes& m, const Uniforms& u)
+{
+    for (int side = -1; side <= 1; side += 2)
+        draw_mesh(m.cylinder, root * rotated_model(glm::vec3(side * 1.0f, 1.2f, z), glm::vec3(1.0f, 0.0f, 0.0f), 90.0f, glm::vec3(0.3f, 0.3f, 0.3f)), TRAIN_DARK, u);
+}
+
+// Тепловоз длиной 14 м. Корень — центр на уровне верха рельсов; кабина спереди (+Z).
+void draw_locomotive(const glm::mat4& root, float spin_deg, const Meshes& m, const Uniforms& u)
+{
+    const glm::vec3 BODY(0.15f, 0.38f, 0.22f);
+    const glm::vec3 STRIPE(0.85f, 0.70f, 0.15f);
+    const glm::vec3 GLASS(0.45f, 0.60f, 0.70f);
+    const glm::vec3 LIGHT(0.95f, 0.92f, 0.80f);
+
+    // Рама от 1.0 до 1.4 м
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 1.2f, 0.0f), glm::vec3(3.0f, 0.4f, 14.0f)), TRAIN_DARK, u);
+    // Тележки
+    draw_bogie(root * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 4.5f)), spin_deg, m, u);
+    draw_bogie(root * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -4.5f)), spin_deg, m, u);
+
+    // Капот (машинное отделение) и жёлтая полоса вдоль него
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 2.6f, -1.0f), glm::vec3(2.6f, 2.4f, 11.0f)), BODY, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 2.0f, -1.0f), glm::vec3(2.64f, 0.2f, 11.02f)), STRIPE, u);
+
+    // Кабина машиниста спереди и её крыша
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 2.85f, 5.5f), glm::vec3(3.0f, 2.9f, 3.0f)), BODY, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 4.35f, 5.5f), glm::vec3(3.1f, 0.1f, 3.1f)), TRAIN_DARK, u);
+
+    // Стёкла кабины: лобовое и боковые
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 3.5f, 7.01f), glm::vec3(2.4f, 0.7f, 0.05f)), GLASS, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(-1.51f, 3.5f, 5.5f), glm::vec3(0.05f, 0.7f, 2.0f)), GLASS, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(1.51f, 3.5f, 5.5f), glm::vec3(0.05f, 0.7f, 2.0f)), GLASS, u);
+
+    // Прожектор над лобовым стеклом
+    draw_mesh(m.cylinder, root * rotated_model(glm::vec3(0.0f, 3.95f, 7.03f), glm::vec3(1.0f, 0.0f, 0.0f), 90.0f, glm::vec3(0.35f, 0.08f, 0.35f)), LIGHT, u);
+
+    // Буферы спереди и сзади
+    draw_buffers(root, 7.15f, m, u);
+    draw_buffers(root, -7.15f, m, u);
+}
+
+// Цистерна длиной 11 м. Корень — центр на уровне верха рельсов.
+void draw_tank_car(const glm::mat4& root, float spin_deg, const Meshes& m, const Uniforms& u)
+{
+    const glm::vec3 TANK(0.08f, 0.08f, 0.09f);
+
+    // Рама и тележки
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 1.2f, 0.0f), glm::vec3(2.8f, 0.35f, 11.0f)), TRAIN_DARK, u);
+    draw_bogie(root * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 3.6f)), spin_deg, m, u);
+    draw_bogie(root * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -3.6f)), spin_deg, m, u);
+
+    // Котёл цистерны: цилиндр диаметром 2.8 м, положенный осью вдоль пути
+    draw_mesh(m.cylinder, root * rotated_model(glm::vec3(0.0f, 2.75f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f), 90.0f, glm::vec3(2.8f, 10.6f, 2.8f)), TANK, u);
+    // Колпак люка наверху
+    draw_mesh(m.cylinder, root * box_model(glm::vec3(0.0f, 4.25f, 0.0f), glm::vec3(0.9f, 0.4f, 0.9f)), TANK, u);
+
+    // Буферы на обоих торцах
+    draw_buffers(root, 5.65f, m, u);
+    draw_buffers(root, -5.65f, m, u);
+}
+
+// Поезд: тепловоз и три цистерны со сцепками, общая длина около 49 м.
+// Корень — голова поезда (передний торец тепловоза) на уровне верха рельсов; состав тянется назад, к -Z.
+void draw_train(const glm::mat4& root, float spin_deg, const Meshes& m, const Uniforms& u)
+{
+    // Тепловоз: центр на 7 м позади головы
+    draw_locomotive(root * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -7.0f)), spin_deg, m, u);
+
+    for (int k = 0; k < 3; k++)
+    {
+        // Сцепка в зазоре 0.8 м перед цистерной
+        float coupler_z = -14.4f - k * 11.8f;
+        draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 1.2f, coupler_z), glm::vec3(0.25f, 0.25f, 0.8f)), TRAIN_DARK, u);
+        // Цистерна: центр через полвагона после сцепки
+        float tank_z = -20.3f - k * 11.8f;
+        draw_tank_car(root * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, tank_z)), spin_deg, m, u);
+    }
 }
 
 // Закрытие окна по клавише Esc
@@ -231,8 +739,11 @@ int main()
     printf("Renderer: %s\n", glGetString(GL_RENDERER));
     printf("OpenGL version supported %s\n", glGetString(GL_VERSION));
 
-    // Геометрия сцены
-    Mesh cube = create_cube();
+    // Базовые фигуры сцены
+    Meshes meshes;
+    meshes.cube = create_cube();
+    meshes.cylinder = create_cylinder(32);
+    meshes.sphere = create_sphere(16, 32);
 
     // Адреса uniform-переменных шейдера
     GLint view_loc = glGetUniformLocation(program, "view");
@@ -242,13 +753,23 @@ int main()
     u.normal_matrix = glGetUniformLocation(program, "normal_matrix");
     u.colour = glGetUniformLocation(program, "colour");
 
+    GLint view_pos_loc = glGetUniformLocation(program, "view_pos");
+
+    // Направленный свет вечернего неба: параметры постоянные, задаются один раз
+    glUseProgram(program);
+    glUniform3f(glGetUniformLocation(program, "dir_light.direction"), -0.5f, -0.8f, -0.3f);
+    glUniform3f(glGetUniformLocation(program, "dir_light.ambient"), 0.12f, 0.13f, 0.18f);
+    glUniform3f(glGetUniformLocation(program, "dir_light.diffuse"), 0.35f, 0.40f, 0.55f);
+    glUniform3f(glGetUniformLocation(program, "dir_light.specular"), 0.40f, 0.45f, 0.60f);
+
+
     // Орбитальная камера: угол на круге, радиус круга, высота над землёй
     float cam_angle = 0.8f;                       // радианы
-    float cam_radius = 6.0f;                      // метры
-    const float cam_height = 3.0f;                // метры
-    const glm::vec3 cam_target(0.0f, 0.5f, 0.0f); // точка, куда смотрит камера
+    float cam_radius = 20.0f;                     // метры
+    const float cam_height = 8.0f;                // метры
+    const glm::vec3 cam_target(0.0f, 0.3f, 0.0f); // центр переезда
     const float CAM_TURN_SPEED = 1.2f;            // радиан в секунду
-    const float CAM_ZOOM_SPEED = 5.0f;            // метров в секунду
+    const float CAM_ZOOM_SPEED = 10.0f;           // метров в секунду
 
     glEnable(GL_DEPTH_TEST);
     glClearColor(0.10f, 0.12f, 0.20f, 1.0f);   // вечерний тёмно-синий фон
@@ -268,7 +789,7 @@ int main()
         if (glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS) cam_angle += CAM_TURN_SPEED * dt;
         if (glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS)    cam_radius -= CAM_ZOOM_SPEED * dt;
         if (glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS)  cam_radius += CAM_ZOOM_SPEED * dt;
-        cam_radius = glm::clamp(cam_radius, 2.0f, 30.0f);
+        cam_radius = glm::clamp(cam_radius, 5.0f, 60.0f);
 
         // Матрица вида: камера на круге вокруг цели
         glm::vec3 cam_pos(cam_radius * cos(cam_angle), cam_height, cam_radius * sin(cam_angle));
@@ -285,14 +806,51 @@ int main()
         glUseProgram(program);
         glUniformMatrix4fv(view_loc, 1, GL_FALSE, glm::value_ptr(view));
         glUniformMatrix4fv(proj_loc, 1, GL_FALSE, glm::value_ptr(proj));
-        // Земля: куб, сплющенный до плиты 20 x 0.1 x 20 м, верх плиты на уровне y = 0
-        glm::mat4 ground_model = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -0.05f, 0.0f))
-            * glm::scale(glm::mat4(1.0f), glm::vec3(20.0f, 0.1f, 20.0f));
-        draw_mesh(cube, ground_model, glm::vec3(0.18f, 0.28f, 0.18f), u);
+        glUniform3fv(view_pos_loc, 1, glm::value_ptr(cam_pos));
 
-        // Куб 1x1x1, стоящий на земле
-        glm::mat4 cube_model = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.5f, 0.0f));
-        draw_mesh(cube, cube_model, glm::vec3(0.8f, 0.8f, 0.8f), u);
+        draw_static_scene(meshes.cube, u);
+
+        // Фонари в шахматном порядке: перед переездом и после, кронштейны к дороге
+        glm::mat4 lamp1 = glm::translate(glm::mat4(1.0f), glm::vec3(-12.0f, 0.0f, 4.6f))
+            * glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        glm::mat4 lamp2 = glm::translate(glm::mat4(1.0f), glm::vec3(12.0f, 0.0f, -4.6f))
+            * glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        draw_street_lamp(lamp1, meshes, u);
+        draw_street_lamp(lamp2, meshes, u);
+        // Временная проверка шарнира: стрела качается от 0 до 80 градусов
+        float test_angle = 40.0f + 40.0f * sin((float)glfwGetTime());
+
+        // Шлагбаумы: перед переездом для каждой полосы, стрела перекрывает свою полосу
+        glm::mat4 barrier1 = glm::translate(glm::mat4(1.0f), glm::vec3(-4.5f, 0.0f, 4.3f))
+            * glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        glm::mat4 barrier2 = glm::translate(glm::mat4(1.0f), glm::vec3(4.5f, 0.0f, -4.3f));
+        draw_barrier(barrier1, test_angle, meshes, u);
+        draw_barrier(barrier2, test_angle, meshes, u);
+
+        // Временная проверка: фонари светофоров мигают поочерёдно дважды в секунду
+        int test_lit = (int)(glfwGetTime() * 2.0) % 2;
+
+        // Светофоры переезда лицом к подъезжающим машинам
+        glm::mat4 signal1 = glm::translate(glm::mat4(1.0f), glm::vec3(-6.5f, 0.0f, 4.6f))
+            * glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        glm::mat4 signal2 = glm::translate(glm::mat4(1.0f), glm::vec3(6.5f, 0.0f, -4.6f))
+            * glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        draw_signal(signal1, test_lit, meshes, u);
+        draw_signal(signal2, test_lit, meshes, u);
+
+        // Будка дежурного, окном к переезду (повёрнута на 45 градусов)
+        glm::mat4 booth = glm::translate(glm::mat4(1.0f), glm::vec3(8.5f, 0.0f, -9.0f))
+            * glm::rotate(glm::mat4(1.0f), glm::radians(-45.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        draw_booth(booth, meshes, u);
+
+        // Машина на своей полосе перед переездом (временная проверка руля и вращения колёс)
+        float t = (float)glfwGetTime();
+        glm::mat4 car_root = glm::translate(glm::mat4(1.0f), glm::vec3(-15.0f, 0.32f, 1.7f));
+        draw_car(car_root, 25.0f * sin(t), 0.0f, glm::vec3(0.15f, 0.35f, 0.70f), meshes, u);
+
+        // Поезд стоит головой на z = -10, состав тянется назад (временно, без движения)
+        glm::mat4 train_root = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.32f, -10.0f));
+        draw_train(train_root, 0.0f, meshes, u);
 
         glfwSwapBuffers(window);
         glfwPollEvents();
