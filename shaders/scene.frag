@@ -1,10 +1,11 @@
 #version 400
 
-// Выходной цвет фрагмента
+// Цвет объекта, задаётся из программы
+uniform vec3 colour;
+
 out vec4 frag_colour;
 
 void main()
 {
-    // Светло-серый цвет для всех фрагментов
-    frag_colour = vec4(0.8, 0.8, 0.8, 1.0);
+    frag_colour = vec4(colour, 1.0);
 }
