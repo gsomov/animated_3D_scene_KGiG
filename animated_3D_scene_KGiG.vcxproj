@@ -76,6 +76,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <AdditionalIncludeDirectories>$(ProjectDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -91,10 +92,12 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <AdditionalIncludeDirectories>$(ProjectDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>opengl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -103,6 +106,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <AdditionalIncludeDirectories>$(ProjectDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -118,22 +122,60 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <AdditionalIncludeDirectories>$(ProjectDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>opengl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="animated_3D_scene_KGiG.cpp" />
+    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\render\shader.cpp" />
+    <ClCompile Include="src\render\mesh.cpp" />
+    <ClCompile Include="src\render\texture.cpp" />
+    <ClCompile Include="src\render\material.cpp" />
+    <ClCompile Include="src\render\renderer.cpp" />
+    <ClCompile Include="src\lighting\lights.cpp" />
+    <ClCompile Include="src\scene\layout.cpp" />
+    <ClCompile Include="src\scene\static_scene.cpp" />
+    <ClCompile Include="src\scene\street_lamp.cpp" />
+    <ClCompile Include="src\scene\barrier.cpp" />
+    <ClCompile Include="src\scene\signal.cpp" />
+    <ClCompile Include="src\scene\booth.cpp" />
+    <ClCompile Include="src\scene\car_model.cpp" />
+    <ClCompile Include="src\scene\train_model.cpp" />
+    <ClCompile Include="src\logic\camera.cpp" />
+    <ClCompile Include="src\logic\car.cpp" />
+    <ClCompile Include="src\logic\collision.cpp" />
+    <ClCompile Include="src\logic\crossing.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\render\shader.h" />
+    <ClInclude Include="src\render\mesh.h" />
+    <ClInclude Include="src\render\texture.h" />
+    <ClInclude Include="src\render\material.h" />
+    <ClInclude Include="src\render\renderer.h" />
+    <ClInclude Include="src\lighting\lights.h" />
+    <ClInclude Include="src\scene\layout.h" />
+    <ClInclude Include="src\scene\static_scene.h" />
+    <ClInclude Include="src\scene\street_lamp.h" />
+    <ClInclude Include="src\scene\barrier.h" />
+    <ClInclude Include="src\scene\signal.h" />
+    <ClInclude Include="src\scene\booth.h" />
+    <ClInclude Include="src\scene\car_model.h" />
+    <ClInclude Include="src\scene\train_model.h" />
+    <ClInclude Include="src\logic\camera.h" />
+    <ClInclude Include="src\logic\car.h" />
+    <ClInclude Include="src\logic\collision.h" />
+    <ClInclude Include="src\logic\crossing.h" />
+    <ClInclude Include="src\external\stb_image.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
     <None Include="shaders\scene.frag" />
     <None Include="shaders\scene.vert" />
-  </ItemGroup>
-  <ItemGroup>
-    <ClInclude Include="stb_image.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

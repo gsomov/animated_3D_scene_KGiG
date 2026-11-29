@@ -1,39 +1,73 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
-    <Filter Include="Исходные файлы">
-      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
-      <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    <Filter Include="src">
+      <UniqueIdentifier>{0b1e6a1c-6c43-4f6e-9d4a-1f5a2c7e0a01}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Файлы заголовков">
-      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
-      <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
+    <Filter Include="src\render">
+      <UniqueIdentifier>{0b1e6a1c-6c43-4f6e-9d4a-1f5a2c7e0a02}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Файлы ресурсов">
-      <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
-      <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
+    <Filter Include="src\lighting">
+      <UniqueIdentifier>{0b1e6a1c-6c43-4f6e-9d4a-1f5a2c7e0a03}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\scene">
+      <UniqueIdentifier>{0b1e6a1c-6c43-4f6e-9d4a-1f5a2c7e0a04}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\logic">
+      <UniqueIdentifier>{0b1e6a1c-6c43-4f6e-9d4a-1f5a2c7e0a05}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\external">
+      <UniqueIdentifier>{0b1e6a1c-6c43-4f6e-9d4a-1f5a2c7e0a06}</UniqueIdentifier>
     </Filter>
     <Filter Include="shaders">
       <UniqueIdentifier>{85ea2c6c-379a-4747-b1c5-ff325c1192c0}</UniqueIdentifier>
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="animated_3D_scene_KGiG.cpp">
-      <Filter>Исходные файлы</Filter>
-    </ClCompile>
+    <ClCompile Include="src\main.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\render\shader.cpp"><Filter>src\render</Filter></ClCompile>
+    <ClCompile Include="src\render\mesh.cpp"><Filter>src\render</Filter></ClCompile>
+    <ClCompile Include="src\render\texture.cpp"><Filter>src\render</Filter></ClCompile>
+    <ClCompile Include="src\render\material.cpp"><Filter>src\render</Filter></ClCompile>
+    <ClCompile Include="src\render\renderer.cpp"><Filter>src\render</Filter></ClCompile>
+    <ClCompile Include="src\lighting\lights.cpp"><Filter>src\lighting</Filter></ClCompile>
+    <ClCompile Include="src\scene\layout.cpp"><Filter>src\scene</Filter></ClCompile>
+    <ClCompile Include="src\scene\static_scene.cpp"><Filter>src\scene</Filter></ClCompile>
+    <ClCompile Include="src\scene\street_lamp.cpp"><Filter>src\scene</Filter></ClCompile>
+    <ClCompile Include="src\scene\barrier.cpp"><Filter>src\scene</Filter></ClCompile>
+    <ClCompile Include="src\scene\signal.cpp"><Filter>src\scene</Filter></ClCompile>
+    <ClCompile Include="src\scene\booth.cpp"><Filter>src\scene</Filter></ClCompile>
+    <ClCompile Include="src\scene\car_model.cpp"><Filter>src\scene</Filter></ClCompile>
+    <ClCompile Include="src\scene\train_model.cpp"><Filter>src\scene</Filter></ClCompile>
+    <ClCompile Include="src\logic\camera.cpp"><Filter>src\logic</Filter></ClCompile>
+    <ClCompile Include="src\logic\car.cpp"><Filter>src\logic</Filter></ClCompile>
+    <ClCompile Include="src\logic\collision.cpp"><Filter>src\logic</Filter></ClCompile>
+    <ClCompile Include="src\logic\crossing.cpp"><Filter>src\logic</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\render\shader.h"><Filter>src\render</Filter></ClInclude>
+    <ClInclude Include="src\render\mesh.h"><Filter>src\render</Filter></ClInclude>
+    <ClInclude Include="src\render\texture.h"><Filter>src\render</Filter></ClInclude>
+    <ClInclude Include="src\render\material.h"><Filter>src\render</Filter></ClInclude>
+    <ClInclude Include="src\render\renderer.h"><Filter>src\render</Filter></ClInclude>
+    <ClInclude Include="src\lighting\lights.h"><Filter>src\lighting</Filter></ClInclude>
+    <ClInclude Include="src\scene\layout.h"><Filter>src\scene</Filter></ClInclude>
+    <ClInclude Include="src\scene\static_scene.h"><Filter>src\scene</Filter></ClInclude>
+    <ClInclude Include="src\scene\street_lamp.h"><Filter>src\scene</Filter></ClInclude>
+    <ClInclude Include="src\scene\barrier.h"><Filter>src\scene</Filter></ClInclude>
+    <ClInclude Include="src\scene\signal.h"><Filter>src\scene</Filter></ClInclude>
+    <ClInclude Include="src\scene\booth.h"><Filter>src\scene</Filter></ClInclude>
+    <ClInclude Include="src\scene\car_model.h"><Filter>src\scene</Filter></ClInclude>
+    <ClInclude Include="src\scene\train_model.h"><Filter>src\scene</Filter></ClInclude>
+    <ClInclude Include="src\logic\camera.h"><Filter>src\logic</Filter></ClInclude>
+    <ClInclude Include="src\logic\car.h"><Filter>src\logic</Filter></ClInclude>
+    <ClInclude Include="src\logic\collision.h"><Filter>src\logic</Filter></ClInclude>
+    <ClInclude Include="src\logic\crossing.h"><Filter>src\logic</Filter></ClInclude>
+    <ClInclude Include="src\external\stb_image.h"><Filter>src\external</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
-    <None Include="shaders\scene.frag">
-      <Filter>shaders</Filter>
-    </None>
-    <None Include="shaders\scene.vert">
-      <Filter>shaders</Filter>
-    </None>
-  </ItemGroup>
-  <ItemGroup>
-    <ClInclude Include="stb_image.h">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
+    <None Include="shaders\scene.frag"><Filter>shaders</Filter></None>
+    <None Include="shaders\scene.vert"><Filter>shaders</Filter></None>
   </ItemGroup>
 </Project>
