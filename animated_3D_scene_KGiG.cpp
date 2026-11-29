@@ -545,9 +545,14 @@ glm::mat4 rotated_model(const glm::vec3& center, const glm::vec3& axis, float an
         * glm::scale(glm::mat4(1.0f), size);
 }
 
+// Уровни поверхностей сцены
+const float ROAD_Y = 0.32f;     // верх асфальта, настила переезда и рельсов
+const float GROUND_Y = 0.30f;   // верх травы: на 2 см ниже асфальта, чтобы поверхности не совпадали (z-fighting)
+
 // Неподвижная часть сцены: трава, железнодорожное полотно, дорога, настил переезда, разметка.
 // Дорога идёт вдоль оси X, пути — вдоль оси Z, переезд в начале координат.
-// Верх рельсов и верх дороги на одной высоте 0.32 м, поэтому машина едет без ступенек.
+// Трава, асфальт и верх рельсов почти на одном уровне, поэтому машина съезжает на траву без ступенек.
+// Щебень и шпалы лежат в неглубокой выемке вдоль путей.
 // Полотно 240 м, чтобы поезд успевал подъехать издалека и уехать целиком.
 void draw_static_scene(const Mesh& cube, const Textures& tex, const Uniforms& u)
 {
@@ -560,10 +565,12 @@ void draw_static_scene(const Mesh& cube, const Textures& tex, const Uniforms& u)
     const Material DECK = textured(tex.deck, 2.0f, glm::vec3(0.14f, 0.14f, 0.15f));
     const glm::vec3 MARKING(0.85f, 0.85f, 0.85f);
 
-    // Трава 240 x 240 м: верх на уровне y = 0
-    draw_mesh(cube, box_model(glm::vec3(0.0f, -0.05f, 0.0f), glm::vec3(240.0f, 0.1f, 240.0f)), GRASS, u);
+    // Трава 240 x 240 м с верхом на уровне GROUND_Y: две половины по обе стороны от путей,
+    // между ними выемка шириной 3.6 м (|x| < 1.8), в которой лежат щебень и шпалы
+    draw_mesh(cube, box_model(glm::vec3(-60.9f, (GROUND_Y - 0.1f) / 2.0f, 0.0f), glm::vec3(118.2f, GROUND_Y + 0.1f, 240.0f)), GRASS, u);
+    draw_mesh(cube, box_model(glm::vec3( 60.9f, (GROUND_Y - 0.1f) / 2.0f, 0.0f), glm::vec3(118.2f, GROUND_Y + 0.1f, 240.0f)), GRASS, u);
 
-    // Щебёночный балласт под путями
+    // Щебёночный балласт на дне выемки
     draw_mesh(cube, box_model(glm::vec3(0.0f, 0.05f, 0.0f), glm::vec3(3.6f, 0.1f, 240.0f)), BALLAST, u);
 
     // Шпалы с шагом 0.6 м; под настилом переезда (|z| < 3.5 м) не рисуются
@@ -939,11 +946,307 @@ void draw_train(const glm::mat4& root, float spin_deg, const Meshes& m, const Un
     }
 }
 
-// Закрытие окна по клавише Esc
+// Состояние управляемой машины
+struct CarState
+{
+    float x = -15.0f;        // положение центра на дороге
+    float z = 1.7f;
+    float heading = 0.0f;    // курс: угол поворота вокруг Y в радианах (0 — едет в +X)
+    float speed = 0.0f;      // скорость, м/с (отрицательная — задний ход)
+    float steer_deg = 0.0f;  // угол поворота передних колёс, градусы (влево положительный)
+    float spin_deg = 0.0f;   // угол проворота колёс
+};
+
+// Параметры движения машины
+const float CAR_ACCEL = 4.0f;          // разгон, м/с^2
+const float CAR_BRAKE = 6.0f;          // торможение, м/с^2
+const float CAR_FRICTION = 2.0f;       // замедление накатом, м/с^2
+const float CAR_MAX_SPEED = 15.0f;     // максимальная скорость вперёд, м/с (54 км/ч)
+const float CAR_MAX_REVERSE = 4.0f;    // максимальная скорость назад, м/с
+const float STEER_SPEED = 60.0f;       // скорость поворота руля, градусов в секунду
+const float STEER_RETURN = 90.0f;      // скорость возврата руля в ноль, градусов в секунду
+const float STEER_MAX = 30.0f;         // наибольший угол поворота колёс, градусы
+const float WHEELBASE = 2.7f;          // колёсная база (расстояние между осями), м
+const float WHEEL_RADIUS = 0.32f;      // радиус колеса, м
+const float CAR_LIMIT = 115.0f;        // машина не выезжает за край травы (240 x 240 м), м
+
+// Препятствие на земле, обведённое кругом: центр (x, z) и радиус r в метрах
+struct Obstacle
+{
+    float x, z, r;
+};
+
+// Неподвижные препятствия: те же координаты, что у корневых матриц объектов в main
+const Obstacle OBSTACLES[] = {
+    { -12.0f,  4.6f, 0.25f },   // фонарь 1
+    {  12.0f, -4.6f, 0.25f },   // фонарь 2
+    {  -6.5f,  4.6f, 0.20f },   // светофор 1
+    {   6.5f, -4.6f, 0.20f },   // светофор 2
+    {  -4.5f,  4.3f, 0.35f },   // тумба шлагбаума 1
+    {   4.5f, -4.3f, 0.35f },   // тумба шлагбаума 2
+    {   8.5f, -9.0f, 1.60f }    // будка
+};
+
+// Машина для проверки столкновений обведена тремя кругами радиусом 0.9 м вдоль кузова
+const float CAR_CIRCLE_OFFSETS[3] = { -1.4f, 0.0f, 1.4f };
+const float CAR_CIRCLE_RADIUS = 0.9f;
+
+// Пересекается ли круг (cx, cz, r) с выемкой путей вне переезда:
+// полосы |x| < 1.8 м при |z| >= 3.5 м (на переезде, |z| < 3.5 м, пути закрыты настилом)
+bool circle_hits_track(float cx, float cz, float r)
+{
+    float dx = glm::max(fabs(cx) - 1.8f, 0.0f);   // расстояние до полосы путей по X
+    float dz = glm::max(3.5f - fabs(cz), 0.0f);   // расстояние до края переезда по Z
+    return dx * dx + dz * dz < r * r;
+}
+
+// Зона переезда между шлагбаумами: |x| < 5 м, |z| < 3.5 м
+const float ZONE_HALF_X = 5.0f;
+const float ZONE_HALF_Z = 3.5f;
+
+// Пересекается ли круг (cx, cz, r) с зоной переезда
+bool circle_hits_zone(float cx, float cz, float r)
+{
+    float dx = glm::max(fabs(cx) - ZONE_HALF_X, 0.0f);
+    float dz = glm::max(fabs(cz) - ZONE_HALF_Z, 0.0f);
+    return dx * dx + dz * dz < r * r;
+}
+
+// Центр k-го круга машины: смещение вдоль направления «вперёд» (cos, -sin)
+glm::vec2 car_circle_center(const CarState& car, int k)
+{
+    float offset = CAR_CIRCLE_OFFSETS[k];
+    return glm::vec2(car.x + offset * cos(car.heading), car.z - offset * sin(car.heading));
+}
+
+// Находится ли машина (хотя бы частью) в зоне переезда
+bool car_in_zone(const CarState& car)
+{
+    for (int k = 0; k < 3; k++)
+    {
+        glm::vec2 c = car_circle_center(car, k);
+        if (circle_hits_zone(c.x, c.y, CAR_CIRCLE_RADIUS))
+            return true;
+    }
+    return false;
+}
+
+// Сталкивается ли машина в своём текущем положении с препятствиями или путями.
+// zone_closed — переезд закрыт, и зона между шлагбаумами тоже препятствие.
+bool car_collides(const CarState& car, bool zone_closed)
+{
+    for (int k = 0; k < 3; k++)
+    {
+        glm::vec2 c = car_circle_center(car, k);
+        float cx = c.x, cz = c.y;
+
+        if (circle_hits_track(cx, cz, CAR_CIRCLE_RADIUS))
+            return true;
+        if (zone_closed && circle_hits_zone(cx, cz, CAR_CIRCLE_RADIUS))
+            return true;
+        for (const Obstacle& ob : OBSTACLES)
+        {
+            float dx = cx - ob.x, dz = cz - ob.z;
+            float rr = CAR_CIRCLE_RADIUS + ob.r;
+            if (dx * dx + dz * dz < rr * rr)   // круги пересекаются, если расстояние меньше суммы радиусов
+                return true;
+        }
+    }
+    return false;
+}
+
+// Обновление машины за время dt по клавишам W/S (газ, тормоз и задний ход) и A/D (руль).
+// Движение по велосипедной модели: курс меняется на (v / L) * tan(delta) * dt.
+// zone_closed — переезд закрыт, въезжать в зону между шлагбаумами нельзя.
+void update_car(CarState& car, GLFWwindow* window, float dt, bool zone_closed)
+{
+    bool gas = glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS;
+    bool brake = glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS;
+    bool left = glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS;
+    bool right = glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS;
+
+    // Скорость: W — газ (при заднем ходе — тормоз), S — тормоз, после остановки — задний ход
+    if (gas)
+        car.speed += ((car.speed < 0.0f) ? CAR_BRAKE : CAR_ACCEL) * dt;
+    else if (brake)
+        car.speed -= ((car.speed > 0.0f) ? CAR_BRAKE : CAR_ACCEL) * dt;
+    else if (car.speed > 0.0f)
+        car.speed = glm::max(0.0f, car.speed - CAR_FRICTION * dt);   // накат до остановки
+    else
+        car.speed = glm::min(0.0f, car.speed + CAR_FRICTION * dt);
+    car.speed = glm::clamp(car.speed, -CAR_MAX_REVERSE, CAR_MAX_SPEED);
+
+    // Руль: A/D поворачивают, без нажатия руль возвращается в ноль
+    if (left)
+        car.steer_deg += STEER_SPEED * dt;
+    else if (right)
+        car.steer_deg -= STEER_SPEED * dt;
+    else if (car.steer_deg > 0.0f)
+        car.steer_deg = glm::max(0.0f, car.steer_deg - STEER_RETURN * dt);
+    else
+        car.steer_deg = glm::min(0.0f, car.steer_deg + STEER_RETURN * dt);
+    car.steer_deg = glm::clamp(car.steer_deg, -STEER_MAX, STEER_MAX);
+
+    // Велосипедная модель: поворот курса и движение в направлении, куда смотрит машина.
+    // rotate(heading, Y) переводит «вперёд» (+X) в (cos, 0, -sin), отсюда минус у z.
+    CarState before = car;
+    car.heading += car.speed / WHEELBASE * tan(glm::radians(car.steer_deg)) * dt;
+    car.x += car.speed * cos(car.heading) * dt;
+    car.z -= car.speed * sin(car.heading) * dt;
+
+    // Столкновение: машина остаётся на прежнем месте и останавливается
+    if (car_collides(car, zone_closed))
+    {
+        car.x = before.x;
+        car.z = before.z;
+        car.heading = before.heading;
+        car.speed = 0.0f;
+    }
+
+    // Машина может съезжать на траву, но не выезжает за край сцены: там останавливается
+    if (fabs(car.x) > CAR_LIMIT || fabs(car.z) > CAR_LIMIT)
+    {
+        car.x = glm::clamp(car.x, -CAR_LIMIT, CAR_LIMIT);
+        car.z = glm::clamp(car.z, -CAR_LIMIT, CAR_LIMIT);
+        car.speed = 0.0f;
+    }
+
+    // Вращение колёс: угол = пройденный путь / радиус колеса
+    car.spin_deg += glm::degrees(car.speed * dt / WHEEL_RADIUS);
+}
+
+// ---------- Автомат переезда ----------
+
+// Состояния переезда
+enum class CrossingState { Free, Closing, Train, Opening };
+
+// Параметры переезда и поезда
+const float FREE_TIME = 20.0f;          // сколько переезд свободен до следующего поезда, с
+const float BARRIER_TIME = 3.0f;        // время опускания и подъёма стрелы, с
+const float BARRIER_OPEN_DEG = 80.0f;   // угол поднятой стрелы, градусы
+const float TRAIN_SPEED = 15.0f;        // скорость поезда, м/с (54 км/ч)
+const float TRAIN_LENGTH = 49.4f;       // длина состава от головы до хвоста, м
+const float TRAIN_START_Z = -60.0f;     // где появляется голова поезда
+const float TRAIN_END_Z = 119.0f;       // где поезд исчезает (голова у конца рельсов)
+const float TRAIN_WHEEL_RADIUS = 0.5f;  // радиус колеса поезда, м
+const float BLINK_RATE = 2.0f;          // смен фонарей светофора в секунду
+
+// Состояние переезда и поезда
+struct Crossing
+{
+    CrossingState state = CrossingState::Free;
+    float state_time = 0.0f;                  // сколько секунд прошло в текущем состоянии
+    float barrier_deg = BARRIER_OPEN_DEG;     // текущий угол подъёма стрел
+    int lit = -1;                             // горящий фонарь светофоров: -1 — оба погашены
+    bool call_requested = false;              // вызов поезда клавишей T
+    bool train_active = false;                // поезд на сцене
+    float train_z = TRAIN_START_Z;            // положение головы поезда по Z
+    float train_spin_deg = 0.0f;              // угол проворота колёс поезда
+};
+
+// Название состояния для заголовка окна
+const char* crossing_state_name(CrossingState s)
+{
+    switch (s)
+    {
+    case CrossingState::Free:    return "Free";
+    case CrossingState::Closing: return "Closing";
+    case CrossingState::Train:   return "Train";
+    default:                     return "Opening";
+    }
+}
+
+// Обновление автомата переезда за время dt.
+// anim_time — время анимации (для мигания), car_in_zone — машина стоит в зоне переезда.
+void update_crossing(Crossing& cr, float dt, float anim_time, bool car_in_zone)
+{
+    cr.state_time += dt;
+
+    switch (cr.state)
+    {
+    case CrossingState::Free:
+        // Стрелы подняты, сигналы погашены. Закрываться можно, только если в зоне нет машины.
+        cr.barrier_deg = BARRIER_OPEN_DEG;
+        cr.lit = -1;
+        if ((cr.state_time >= FREE_TIME || cr.call_requested) && !car_in_zone)
+        {
+            cr.state = CrossingState::Closing;
+            cr.state_time = 0.0f;
+            cr.call_requested = false;
+        }
+        break;
+
+    case CrossingState::Closing:
+    {
+        // Стрелы плавно опускаются: линейная интерполяция угла по прогрессу 0..1
+        float progress = glm::min(cr.state_time / BARRIER_TIME, 1.0f);
+        cr.barrier_deg = BARRIER_OPEN_DEG + (0.0f - BARRIER_OPEN_DEG) * progress;
+        if (cr.state_time >= BARRIER_TIME)
+        {
+            // Стрелы опущены — появляется поезд
+            cr.state = CrossingState::Train;
+            cr.state_time = 0.0f;
+            cr.train_active = true;
+            cr.train_z = TRAIN_START_Z;
+        }
+        break;
+    }
+
+    case CrossingState::Train:
+        // Переход по условию, а не по времени: хвост поезда уехал за переезд
+        cr.barrier_deg = 0.0f;
+        if (cr.train_z - TRAIN_LENGTH > ZONE_HALF_Z + 1.0f)
+        {
+            cr.state = CrossingState::Opening;
+            cr.state_time = 0.0f;
+        }
+        break;
+
+    case CrossingState::Opening:
+    {
+        // Стрелы плавно поднимаются, сигналы погашены
+        float progress = glm::min(cr.state_time / BARRIER_TIME, 1.0f);
+        cr.barrier_deg = 0.0f + (BARRIER_OPEN_DEG - 0.0f) * progress;
+        if (cr.state_time >= BARRIER_TIME)
+        {
+            cr.state = CrossingState::Free;
+            cr.state_time = 0.0f;
+        }
+        break;
+    }
+    }
+
+    // Сигналы мигают поочерёдно, пока переезд закрывается и пока идёт поезд
+    if (cr.state == CrossingState::Closing || cr.state == CrossingState::Train)
+        cr.lit = (int)(anim_time * BLINK_RATE) % 2;
+    else
+        cr.lit = -1;
+
+    // Поезд едет независимо от автомата, пока не дойдёт до конца рельсов
+    if (cr.train_active)
+    {
+        cr.train_z += TRAIN_SPEED * dt;
+        cr.train_spin_deg += glm::degrees(TRAIN_SPEED * dt / TRAIN_WHEEL_RADIUS);
+        if (cr.train_z > TRAIN_END_Z)
+            cr.train_active = false;
+    }
+}
+
+// События клавиш, обрабатываемые в главном цикле
+bool g_call_train = false;   // нажата T — вызвать поезд
+bool g_paused = false;       // пробел — пауза анимации
+
+// Обработка одиночных нажатий: Esc — выход, T — вызов поезда, пробел — пауза
 void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods)
 {
-    if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS)
+    if (action != GLFW_PRESS)
+        return;
+    if (key == GLFW_KEY_ESCAPE)
         glfwSetWindowShouldClose(window, GLFW_TRUE);
+    if (key == GLFW_KEY_T)
+        g_call_train = true;
+    if (key == GLFW_KEY_SPACE)
+        g_paused = !g_paused;
 }
 
 // Подгонка области вывода под новый размер окна
@@ -1054,6 +1357,15 @@ int main()
     glEnable(GL_DEPTH_TEST);
     glClearColor(0.10f, 0.12f, 0.20f, 1.0f);   // вечерний тёмно-синий фон
 
+    // Управляемая машина: стоит на своей полосе перед переездом
+    CarState car;
+
+    // Переезд и поезд
+    Crossing crossing;
+    float anim_time = 0.0f;   // время анимации: не идёт во время паузы
+    CrossingState shown_state = CrossingState::Opening;   // состояние в заголовке окна
+    bool shown_paused = true;
+
     double last_time = glfwGetTime();
 
     // Главный цикл
@@ -1070,6 +1382,34 @@ int main()
         if (glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS)    cam_radius -= CAM_ZOOM_SPEED * dt;
         if (glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS)  cam_radius += CAM_ZOOM_SPEED * dt;
         cam_radius = glm::clamp(cam_radius, 5.0f, 60.0f);
+
+        // Управление машиной: W/S — газ и тормоз (задний ход), A/D — руль.
+        // Пока переезд не свободен, зона между шлагбаумами для машины закрыта.
+        bool zone_closed = crossing.state != CrossingState::Free;
+        update_car(car, window, dt, zone_closed);
+
+        // Анимация: на паузе время анимации стоит, автомат и поезд замирают
+        float anim_dt = g_paused ? 0.0f : dt;
+        anim_time += anim_dt;
+        if (g_call_train)
+        {
+            if (crossing.state == CrossingState::Free)
+                crossing.call_requested = true;   // вызов принимается только на свободном переезде
+            g_call_train = false;
+        }
+        update_crossing(crossing, anim_dt, anim_time, car_in_zone(car));
+
+        // Состояние переезда в заголовке окна (обновляется только при смене)
+        if (crossing.state != shown_state || g_paused != shown_paused)
+        {
+            shown_state = crossing.state;
+            shown_paused = g_paused;
+            char title[160];
+            snprintf(title, sizeof(title),
+                     "Railway crossing | %s%s | W/S/A/D - car, arrows - camera, T - train, Space - pause",
+                     crossing_state_name(crossing.state), g_paused ? " (paused)" : "");
+            glfwSetWindowTitle(window, title);
+        }
 
         // Матрица вида: камера на круге вокруг цели
         glm::vec3 cam_pos(cam_radius * cos(cam_angle), cam_height, cam_radius * sin(cam_angle));
@@ -1089,54 +1429,51 @@ int main()
         glUniform3fv(view_pos_loc, 1, glm::value_ptr(cam_pos));
 
         // ---------- Положения объектов (корневые матрицы) ----------
-        float t = (float)glfwGetTime();
 
         // Фонари в шахматном порядке: перед переездом и после, кронштейны к дороге
-        glm::mat4 lamp1 = glm::translate(glm::mat4(1.0f), glm::vec3(-12.0f, 0.0f, 4.6f))
+        glm::mat4 lamp1 = glm::translate(glm::mat4(1.0f), glm::vec3(-12.0f, GROUND_Y, 4.6f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-        glm::mat4 lamp2 = glm::translate(glm::mat4(1.0f), glm::vec3(12.0f, 0.0f, -4.6f))
+        glm::mat4 lamp2 = glm::translate(glm::mat4(1.0f), glm::vec3(12.0f, GROUND_Y, -4.6f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
 
         // Шлагбаумы: перед переездом для каждой полосы, стрела перекрывает свою полосу
-        glm::mat4 barrier1 = glm::translate(glm::mat4(1.0f), glm::vec3(-4.5f, 0.0f, 4.3f))
+        glm::mat4 barrier1 = glm::translate(glm::mat4(1.0f), glm::vec3(-4.5f, GROUND_Y, 4.3f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-        glm::mat4 barrier2 = glm::translate(glm::mat4(1.0f), glm::vec3(4.5f, 0.0f, -4.3f));
+        glm::mat4 barrier2 = glm::translate(glm::mat4(1.0f), glm::vec3(4.5f, GROUND_Y, -4.3f));
 
         // Светофоры переезда лицом к подъезжающим машинам
-        glm::mat4 signal1 = glm::translate(glm::mat4(1.0f), glm::vec3(-6.5f, 0.0f, 4.6f))
+        glm::mat4 signal1 = glm::translate(glm::mat4(1.0f), glm::vec3(-6.5f, GROUND_Y, 4.6f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-        glm::mat4 signal2 = glm::translate(glm::mat4(1.0f), glm::vec3(6.5f, 0.0f, -4.6f))
+        glm::mat4 signal2 = glm::translate(glm::mat4(1.0f), glm::vec3(6.5f, GROUND_Y, -4.6f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
 
         // Будка дежурного, окном к переезду (повёрнута на 45 градусов)
-        glm::mat4 booth = glm::translate(glm::mat4(1.0f), glm::vec3(8.5f, 0.0f, -9.0f))
+        glm::mat4 booth = glm::translate(glm::mat4(1.0f), glm::vec3(8.5f, GROUND_Y, -9.0f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(-45.0f), glm::vec3(0.0f, 1.0f, 0.0f));
 
-        // Машина на своей полосе перед переездом
-        glm::mat4 car_root = glm::translate(glm::mat4(1.0f), glm::vec3(-15.0f, 0.32f, 1.7f));
+        // Машина: положение и курс из состояния, обновлённого по клавишам
+        glm::mat4 car_root = glm::translate(glm::mat4(1.0f), glm::vec3(car.x, ROAD_Y, car.z))
+            * glm::rotate(glm::mat4(1.0f), car.heading, glm::vec3(0.0f, 1.0f, 0.0f));
 
-        // Поезд стоит головой на z = -10, состав тянется назад (временно, без движения)
-        glm::mat4 train_root = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.32f, -10.0f));
-
-        // Временные проверки до этапа анимации: стрела шлагбаума качается,
-        // фонари светофоров мигают поочерёдно дважды в секунду, руль машины качается
-        float test_angle = 40.0f + 40.0f * sin(t);
-        int test_lit = (int)(t * 2.0f) % 2;
-        float test_steer = 25.0f * sin(t);
+        // Поезд: голова на рельсах в точке train_z, состав тянется назад (к -Z)
+        glm::mat4 train_root = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, ROAD_Y, crossing.train_z));
 
         // ---------- Точечные источники света ----------
         // Положения берутся из иерархии: мировая точка = корневая матрица объекта * локальная точка
         const glm::vec3 LAMP_LIGHT(2.0f, 1.7f, 1.2f);     // тёплый белый, ярче 1 для дальности
         const glm::vec3 WINDOW_LIGHT(1.5f, 1.1f, 0.6f);   // тёплый жёлтый
         const glm::vec3 SIGNAL_LIGHT(1.5f, 0.15f, 0.08f); // красный
-        float lens_x = (test_lit == 0) ? -0.45f : 0.45f;  // горящая линза светофора
-
         std::vector<PointLight> point_lights;
         point_lights.push_back(make_point_light(glm::vec3(lamp1 * glm::vec4(1.5f, 5.55f, 0.0f, 1.0f)), LAMP_LIGHT, 0.09f, 0.032f));
         point_lights.push_back(make_point_light(glm::vec3(lamp2 * glm::vec4(1.5f, 5.55f, 0.0f, 1.0f)), LAMP_LIGHT, 0.09f, 0.032f));
         point_lights.push_back(make_point_light(glm::vec3(booth * glm::vec4(0.0f, 1.6f, 1.0f, 1.0f)), WINDOW_LIGHT, 0.35f, 0.44f));
-        point_lights.push_back(make_point_light(glm::vec3(signal1 * glm::vec4(lens_x, 3.32f, 0.4f, 1.0f)), SIGNAL_LIGHT, 0.35f, 0.44f));
-        point_lights.push_back(make_point_light(glm::vec3(signal2 * glm::vec4(lens_x, 3.32f, 0.4f, 1.0f)), SIGNAL_LIGHT, 0.35f, 0.44f));
+        // Красный отсвет светофоров — только у горящей линзы и только когда сигналы мигают
+        if (crossing.lit >= 0)
+        {
+            float lens_x = (crossing.lit == 0) ? -0.45f : 0.45f;
+            point_lights.push_back(make_point_light(glm::vec3(signal1 * glm::vec4(lens_x, 3.32f, 0.4f, 1.0f)), SIGNAL_LIGHT, 0.35f, 0.44f));
+            point_lights.push_back(make_point_light(glm::vec3(signal2 * glm::vec4(lens_x, 3.32f, 0.4f, 1.0f)), SIGNAL_LIGHT, 0.35f, 0.44f));
+        }
         upload_point_lights(point_lights, point_light_locs, num_point_lights_loc);
 
         // ---------- Прожекторы ----------
@@ -1152,23 +1489,27 @@ int main()
             glm::vec3 dir = glm::vec3(car_root * glm::vec4(1.0f, -0.08f, 0.0f, 0.0f));
             spot_lights.push_back(make_spot_light(pos, dir, HEADLIGHT, 12.0f, 20.0f, 0.09f, 0.032f));
         }
-        // Прожектор тепловоза: над лобовым стеклом, в системе поезда (голова поезда — начало координат)
-        glm::vec3 train_light_pos = glm::vec3(train_root * glm::vec4(0.0f, 3.95f, 0.1f, 1.0f));
-        glm::vec3 train_light_dir = glm::vec3(train_root * glm::vec4(0.0f, -0.1f, 1.0f, 0.0f));
-        spot_lights.push_back(make_spot_light(train_light_pos, train_light_dir, TRAIN_LIGHT, 8.0f, 14.0f, 0.045f, 0.0075f));
+        // Прожектор тепловоза (только пока поезд на сцене): над лобовым стеклом, в системе поезда
+        if (crossing.train_active)
+        {
+            glm::vec3 train_light_pos = glm::vec3(train_root * glm::vec4(0.0f, 3.95f, 0.1f, 1.0f));
+            glm::vec3 train_light_dir = glm::vec3(train_root * glm::vec4(0.0f, -0.1f, 1.0f, 0.0f));
+            spot_lights.push_back(make_spot_light(train_light_pos, train_light_dir, TRAIN_LIGHT, 8.0f, 14.0f, 0.045f, 0.0075f));
+        }
         upload_spot_lights(spot_lights, spot_light_locs, num_spot_lights_loc);
 
         // ---------- Отрисовка ----------
         draw_static_scene(meshes.cube, textures, u);
         draw_street_lamp(lamp1, meshes, u);
         draw_street_lamp(lamp2, meshes, u);
-        draw_barrier(barrier1, test_angle, meshes, u);
-        draw_barrier(barrier2, test_angle, meshes, u);
-        draw_signal(signal1, test_lit, meshes, u);
-        draw_signal(signal2, test_lit, meshes, u);
+        draw_barrier(barrier1, crossing.barrier_deg, meshes, u);
+        draw_barrier(barrier2, crossing.barrier_deg, meshes, u);
+        draw_signal(signal1, crossing.lit, meshes, u);
+        draw_signal(signal2, crossing.lit, meshes, u);
         draw_booth(booth, meshes, textures, u);
-        draw_car(car_root, test_steer, 0.0f, glm::vec3(0.15f, 0.35f, 0.70f), meshes, u);
-        draw_train(train_root, 0.0f, meshes, u);
+        draw_car(car_root, car.steer_deg, car.spin_deg, glm::vec3(0.15f, 0.35f, 0.70f), meshes, u);
+        if (crossing.train_active)
+            draw_train(train_root, crossing.train_spin_deg, meshes, u);
 
         glfwSwapBuffers(window);
         glfwPollEvents();
