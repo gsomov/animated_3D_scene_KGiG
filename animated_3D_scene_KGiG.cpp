@@ -96,8 +96,172 @@ struct Uniforms
 {
     GLint model;
     GLint normal_matrix;
-    GLint colour;
+    GLint mat_colour;
+    GLint mat_specular;
+    GLint mat_shininess;
+    GLint mat_emission;
 };
+
+// Материал объекта: то же, что структура Material в шейдере
+struct Material
+{
+    glm::vec3 colour;     // фоновый и диффузный коэффициенты (Ka = Kd)
+    float specular;       // сила блика Ks
+    float shininess;      // степень блеска
+    glm::vec3 emission;   // собственное свечение
+};
+
+// Матовый материал: почти без блика
+Material matte(const glm::vec3& colour)
+{
+    return { colour, 0.05f, 8.0f, glm::vec3(0.0f) };
+}
+
+// Блестящий материал с заданной силой и степенью блика
+Material glossy(const glm::vec3& colour, float specular, float shininess)
+{
+    return { colour, specular, shininess, glm::vec3(0.0f) };
+}
+
+// Светящийся материал: виден ярким независимо от освещения
+Material glowing(const glm::vec3& colour, const glm::vec3& emission)
+{
+    return { colour, 0.0f, 8.0f, emission };
+}
+
+// Максимальное число точечных источников; совпадает с MAX_POINT_LIGHTS в шейдере
+const int MAX_POINT_LIGHTS = 8;
+
+// Точечный источник света: то же, что структура PointLight в шейдере
+struct PointLight
+{
+    glm::vec3 position;   // положение в мире
+    glm::vec3 ambient;
+    glm::vec3 diffuse;
+    glm::vec3 specular;
+    float constant;       // коэффициенты затухания 1 / (Kc + Kl * d + Kq * d^2)
+    float linear;
+    float quadratic;
+};
+
+// Адреса полей одного элемента массива point_lights в шейдере
+struct PointLightLocations
+{
+    GLint position, ambient, diffuse, specular, constant, linear, quadratic;
+};
+
+// Точечный источник заданного цвета. linear и quadratic задают дальность действия
+// (например, 0.09 и 0.032 — около 50 м, 0.35 и 0.44 — около 13 м).
+PointLight make_point_light(const glm::vec3& position, const glm::vec3& colour, float linear, float quadratic)
+{
+    return { position, colour * 0.05f, colour, colour, 1.0f, linear, quadratic };
+}
+
+// Получение адресов полей элемента point_lights[index]; выполняется один раз при запуске
+PointLightLocations get_point_light_locations(GLuint program, int index)
+{
+    std::string prefix = "point_lights[" + std::to_string(index) + "].";
+    PointLightLocations loc;
+    loc.position  = glGetUniformLocation(program, (prefix + "position").c_str());
+    loc.ambient   = glGetUniformLocation(program, (prefix + "ambient").c_str());
+    loc.diffuse   = glGetUniformLocation(program, (prefix + "diffuse").c_str());
+    loc.specular  = glGetUniformLocation(program, (prefix + "specular").c_str());
+    loc.constant  = glGetUniformLocation(program, (prefix + "constant").c_str());
+    loc.linear    = glGetUniformLocation(program, (prefix + "linear").c_str());
+    loc.quadratic = glGetUniformLocation(program, (prefix + "quadratic").c_str());
+    return loc;
+}
+
+// Передача точечных источников в шейдер: число источников и параметры каждого
+void upload_point_lights(const std::vector<PointLight>& lights, const PointLightLocations locs[], GLint count_loc)
+{
+    int n = (int)lights.size();
+    if (n > MAX_POINT_LIGHTS)
+        n = MAX_POINT_LIGHTS;
+    glUniform1i(count_loc, n);
+    for (int i = 0; i < n; i++)
+    {
+        glUniform3fv(locs[i].position, 1, glm::value_ptr(lights[i].position));
+        glUniform3fv(locs[i].ambient, 1, glm::value_ptr(lights[i].ambient));
+        glUniform3fv(locs[i].diffuse, 1, glm::value_ptr(lights[i].diffuse));
+        glUniform3fv(locs[i].specular, 1, glm::value_ptr(lights[i].specular));
+        glUniform1f(locs[i].constant, lights[i].constant);
+        glUniform1f(locs[i].linear, lights[i].linear);
+        glUniform1f(locs[i].quadratic, lights[i].quadratic);
+    }
+}
+
+// Максимальное число прожекторов; совпадает с MAX_SPOT_LIGHTS в шейдере
+const int MAX_SPOT_LIGHTS = 4;
+
+// Прожектор: то же, что структура SpotLight в шейдере
+struct SpotLight
+{
+    glm::vec3 position;    // положение в мире
+    glm::vec3 direction;   // ось конуса (единичный вектор)
+    glm::vec3 ambient;
+    glm::vec3 diffuse;
+    glm::vec3 specular;
+    float constant;        // коэффициенты затухания
+    float linear;
+    float quadratic;
+    float cut_off;         // косинус внутреннего угла конуса
+    float outer_cut_off;   // косинус внешнего угла конуса
+};
+
+// Адреса полей одного элемента массива spot_lights в шейдере
+struct SpotLightLocations
+{
+    GLint position, direction, ambient, diffuse, specular, constant, linear, quadratic, cut_off, outer_cut_off;
+};
+
+// Прожектор заданного цвета. Углы конуса задаются в градусах, в шейдер уходят их косинусы.
+SpotLight make_spot_light(const glm::vec3& position, const glm::vec3& direction, const glm::vec3& colour,
+                          float inner_deg, float outer_deg, float linear, float quadratic)
+{
+    return { position, glm::normalize(direction), glm::vec3(0.0f), colour, colour, 1.0f, linear, quadratic,
+             cos(glm::radians(inner_deg)), cos(glm::radians(outer_deg)) };
+}
+
+// Получение адресов полей элемента spot_lights[index]; выполняется один раз при запуске
+SpotLightLocations get_spot_light_locations(GLuint program, int index)
+{
+    std::string prefix = "spot_lights[" + std::to_string(index) + "].";
+    SpotLightLocations loc;
+    loc.position      = glGetUniformLocation(program, (prefix + "position").c_str());
+    loc.direction     = glGetUniformLocation(program, (prefix + "direction").c_str());
+    loc.ambient       = glGetUniformLocation(program, (prefix + "ambient").c_str());
+    loc.diffuse       = glGetUniformLocation(program, (prefix + "diffuse").c_str());
+    loc.specular      = glGetUniformLocation(program, (prefix + "specular").c_str());
+    loc.constant      = glGetUniformLocation(program, (prefix + "constant").c_str());
+    loc.linear        = glGetUniformLocation(program, (prefix + "linear").c_str());
+    loc.quadratic     = glGetUniformLocation(program, (prefix + "quadratic").c_str());
+    loc.cut_off       = glGetUniformLocation(program, (prefix + "cut_off").c_str());
+    loc.outer_cut_off = glGetUniformLocation(program, (prefix + "outer_cut_off").c_str());
+    return loc;
+}
+
+// Передача прожекторов в шейдер: число прожекторов и параметры каждого
+void upload_spot_lights(const std::vector<SpotLight>& lights, const SpotLightLocations locs[], GLint count_loc)
+{
+    int n = (int)lights.size();
+    if (n > MAX_SPOT_LIGHTS)
+        n = MAX_SPOT_LIGHTS;
+    glUniform1i(count_loc, n);
+    for (int i = 0; i < n; i++)
+    {
+        glUniform3fv(locs[i].position, 1, glm::value_ptr(lights[i].position));
+        glUniform3fv(locs[i].direction, 1, glm::value_ptr(lights[i].direction));
+        glUniform3fv(locs[i].ambient, 1, glm::value_ptr(lights[i].ambient));
+        glUniform3fv(locs[i].diffuse, 1, glm::value_ptr(lights[i].diffuse));
+        glUniform3fv(locs[i].specular, 1, glm::value_ptr(lights[i].specular));
+        glUniform1f(locs[i].constant, lights[i].constant);
+        glUniform1f(locs[i].linear, lights[i].linear);
+        glUniform1f(locs[i].quadratic, lights[i].quadratic);
+        glUniform1f(locs[i].cut_off, lights[i].cut_off);
+        glUniform1f(locs[i].outer_cut_off, lights[i].outer_cut_off);
+    }
+}
 
 // Набор базовых фигур, из которых собираются все объекты сцены
 struct Meshes
@@ -264,18 +428,27 @@ Mesh create_sphere(int stacks, int slices)
     return create_mesh(v, idx);
 }
 
-// Отрисовка объекта с заданной матрицей модели и цветом
-void draw_mesh(const Mesh& mesh, const glm::mat4& model, const glm::vec3& colour, const Uniforms& u)
+// Отрисовка объекта с заданной матрицей модели и материалом
+void draw_mesh(const Mesh& mesh, const glm::mat4& model, const Material& mat, const Uniforms& u)
 {
     // Матрица нормалей: обратная и транспонированная к левой верхней части 3x3 матрицы модели
     glm::mat3 normal_matrix = glm::transpose(glm::inverse(glm::mat3(model)));
 
     glUniformMatrix4fv(u.model, 1, GL_FALSE, glm::value_ptr(model));
     glUniformMatrix3fv(u.normal_matrix, 1, GL_FALSE, glm::value_ptr(normal_matrix));
-    glUniform3fv(u.colour, 1, glm::value_ptr(colour));
+    glUniform3fv(u.mat_colour, 1, glm::value_ptr(mat.colour));
+    glUniform1f(u.mat_specular, mat.specular);
+    glUniform1f(u.mat_shininess, mat.shininess);
+    glUniform3fv(u.mat_emission, 1, glm::value_ptr(mat.emission));
 
     glBindVertexArray(mesh.vao);
     glDrawElements(GL_TRIANGLES, mesh.index_count, GL_UNSIGNED_INT, 0);
+}
+
+// Перегрузка для простого цвета: объект рисуется матовым материалом этого цвета
+void draw_mesh(const Mesh& mesh, const glm::mat4& model, const glm::vec3& colour, const Uniforms& u)
+{
+    draw_mesh(mesh, model, matte(colour), u);
 }
 
 // Матрица модели для бруска: куб 1x1x1 растягивается до размера size и ставится центром в center
@@ -302,7 +475,7 @@ void draw_static_scene(const Mesh& cube, const Uniforms& u)
     const glm::vec3 GRASS(0.16f, 0.26f, 0.15f);
     const glm::vec3 BALLAST(0.42f, 0.40f, 0.37f);
     const glm::vec3 SLEEPER(0.30f, 0.22f, 0.16f);
-    const glm::vec3 RAIL(0.60f, 0.60f, 0.63f);
+    const Material RAIL = glossy(glm::vec3(0.60f, 0.60f, 0.63f), 0.8f, 32.0f);
     const glm::vec3 ASPHALT(0.22f, 0.22f, 0.24f);
     const glm::vec3 DECK(0.14f, 0.14f, 0.15f);
     const glm::vec3 MARKING(0.85f, 0.85f, 0.85f);
@@ -356,8 +529,8 @@ void draw_static_scene(const Mesh& cube, const Uniforms& u)
 // столб вдоль оси Y, кронштейн вдоль оси +X. root ставит фонарь в мир.
 void draw_street_lamp(const glm::mat4& root, const Meshes& m, const Uniforms& u)
 {
-    const glm::vec3 METAL(0.35f, 0.37f, 0.40f);
-    const glm::vec3 LENS(0.95f, 0.90f, 0.75f);
+    const Material METAL = glossy(glm::vec3(0.35f, 0.37f, 0.40f), 0.4f, 32.0f);
+    const Material LENS = glowing(glm::vec3(0.95f, 0.90f, 0.75f), glm::vec3(1.0f, 0.9f, 0.65f));
 
     // Основание: невысокий широкий цилиндр
     draw_mesh(m.cylinder, root * box_model(glm::vec3(0.0f, 0.2f, 0.0f), glm::vec3(0.3f, 0.4f, 0.3f)), METAL, u);
@@ -406,8 +579,6 @@ void draw_barrier(const glm::mat4& root, float open_deg, const Meshes& m, const 
     draw_mesh(m.sphere, pivot * box_model(glm::vec3(0.0f, 0.09f, 4.05f), glm::vec3(0.1f, 0.08f, 0.1f)), RED, u);
 }
 
-// Светофор переезда. Корень — основание столба; лицо светофора смотрит по локальной оси +Z.
-// lit: -1 — оба фонаря погашены, 0 — горит левый, 1 — горит правый.
 // Светофор переезда (по образцу ГОСТ Р 52282) со знаком 1.3.1 «Однопутная железная дорога».
 // Корень — основание столба; лицо светофора смотрит по локальной оси +Z.
 // lit: -1 — оба фонаря погашены, 0 — горит левый, 1 — горит правый.
@@ -415,8 +586,8 @@ void draw_signal(const glm::mat4& root, int lit, const Meshes& m, const Uniforms
 {
     const glm::vec3 GREY(0.72f, 0.72f, 0.72f);
     const glm::vec3 BLACK(0.06f, 0.06f, 0.06f);
-    const glm::vec3 RED_ON(1.0f, 0.15f, 0.10f);
-    const glm::vec3 RED_OFF(0.25f, 0.03f, 0.03f);
+    const Material RED_ON = glowing(glm::vec3(1.0f, 0.15f, 0.10f), glm::vec3(1.0f, 0.1f, 0.05f));
+    const Material RED_OFF = glossy(glm::vec3(0.25f, 0.03f, 0.03f), 0.5f, 64.0f);
     const glm::vec3 SIGN_RED(0.85f, 0.10f, 0.10f);
     const glm::vec3 WHITE(0.95f, 0.95f, 0.95f);
     const glm::vec3 AXIS_X(1.0f, 0.0f, 0.0f);
@@ -435,14 +606,14 @@ void draw_signal(const glm::mat4& root, int lit, const Meshes& m, const Uniforms
     for (int side = 0; side < 2; side++)
     {
         float x = (side == 0) ? -0.45f : 0.45f;
-        glm::vec3 lens_colour = (lit == side) ? RED_ON : RED_OFF;
+        Material lens = (lit == side) ? RED_ON : RED_OFF;
 
         // Вертикальная стойка кронштейна от перекладины до фонаря
         draw_mesh(m.cube, root * box_model(glm::vec3(x, 3.03f, 0.0f), glm::vec3(0.05f, 0.16f, 0.05f)), GREY, u);
         // Корпус фонаря: чёрный диск, ось вдоль +Z
         draw_mesh(m.cylinder, root * rotated_model(glm::vec3(x, 3.32f, 0.0f), AXIS_X, 90.0f, glm::vec3(0.46f, 0.10f, 0.46f)), BLACK, u);
         // Линза перед корпусом
-        draw_mesh(m.cylinder, root * rotated_model(glm::vec3(x, 3.32f, 0.07f), AXIS_X, 90.0f, glm::vec3(0.30f, 0.04f, 0.30f)), lens_colour, u);
+        draw_mesh(m.cylinder, root * rotated_model(glm::vec3(x, 3.32f, 0.07f), AXIS_X, 90.0f, glm::vec3(0.30f, 0.04f, 0.30f)), lens, u);
         // Козырёк над линзой
         draw_mesh(m.cube, root * box_model(glm::vec3(x, 3.50f, 0.14f), glm::vec3(0.32f, 0.03f, 0.18f)), BLACK, u);
     }
@@ -465,7 +636,7 @@ void draw_booth(const glm::mat4& root, const Meshes& m, const Uniforms& u)
     const glm::vec3 WALL(0.62f, 0.55f, 0.45f);
     const glm::vec3 ROOF(0.25f, 0.20f, 0.18f);
     const glm::vec3 DOOR(0.35f, 0.25f, 0.18f);
-    const glm::vec3 WINDOW(0.55f, 0.70f, 0.85f);
+    const Material WINDOW = glowing(glm::vec3(0.9f, 0.75f, 0.45f), glm::vec3(0.6f, 0.45f, 0.2f));   // в будке горит свет
 
     // Фундамент
     draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 0.1f, 0.0f), glm::vec3(2.8f, 0.2f, 2.8f)), CONCRETE, u);
@@ -487,39 +658,40 @@ void draw_booth(const glm::mat4& root, const Meshes& m, const Uniforms& u)
 void draw_car(const glm::mat4& root, float steer_deg, float spin_deg, const glm::vec3& body_colour,
     const Meshes& m, const Uniforms& u)
 {
+    const Material paint = glossy(body_colour, 0.6f, 64.0f);   // глянцевая краска кузова
     const glm::vec3 DARK(0.08f, 0.08f, 0.09f);
-    const glm::vec3 GLASS(0.45f, 0.60f, 0.70f);
+    const Material GLASS = glossy(glm::vec3(0.45f, 0.60f, 0.70f), 0.9f, 128.0f);
     const glm::vec3 SEAT(0.15f, 0.12f, 0.10f);
-    const glm::vec3 HEAD(0.95f, 0.92f, 0.80f);
-    const glm::vec3 TAIL(0.70f, 0.05f, 0.05f);
+    const Material HEAD = glowing(glm::vec3(0.95f, 0.92f, 0.80f), glm::vec3(1.0f, 0.95f, 0.8f));
+    const Material TAIL = glowing(glm::vec3(0.70f, 0.05f, 0.05f), glm::vec3(0.35f, 0.0f, 0.0f));
     const glm::vec3 PLATE(0.92f, 0.92f, 0.92f);
     const glm::vec3 TYRE(0.06f, 0.06f, 0.06f);
-    const glm::vec3 RIM(0.60f, 0.60f, 0.62f);
+    const Material RIM = glossy(glm::vec3(0.60f, 0.60f, 0.62f), 0.7f, 32.0f);
     const glm::vec3 AXIS_X(1.0f, 0.0f, 0.0f);
     const glm::vec3 AXIS_Y(0.0f, 1.0f, 0.0f);
     const glm::vec3 AXIS_Z(0.0f, 0.0f, 1.0f);
 
     // Нижняя часть кузова с колёсными арками: от 0.3 до 0.95 м над дорогой.
     // Середина между осями и свесы — на всю высоту, над колёсами — только крылья (выше 0.70 м).
-    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 0.625f, 0.0f), glm::vec3(2.0f, 0.65f, 1.8f)), body_colour, u);  // середина
-    draw_mesh(m.cube, root * box_model(glm::vec3(1.9f, 0.625f, 0.0f), glm::vec3(0.4f, 0.65f, 1.8f)), body_colour, u);  // передний свес
-    draw_mesh(m.cube, root * box_model(glm::vec3(-1.9f, 0.625f, 0.0f), glm::vec3(0.4f, 0.65f, 1.8f)), body_colour, u);  // задний свес
+    draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 0.625f, 0.0f), glm::vec3(2.0f, 0.65f, 1.8f)), paint, u);  // середина
+    draw_mesh(m.cube, root * box_model(glm::vec3(1.9f, 0.625f, 0.0f), glm::vec3(0.4f, 0.65f, 1.8f)), paint, u);  // передний свес
+    draw_mesh(m.cube, root * box_model(glm::vec3(-1.9f, 0.625f, 0.0f), glm::vec3(0.4f, 0.65f, 1.8f)), paint, u);  // задний свес
     for (int k = -1; k <= 1; k += 2)
     {
         float x = k * 1.35f;   // над передней (k = 1) и задней (k = -1) осью
         // Крыло над колёсами
-        draw_mesh(m.cube, root * box_model(glm::vec3(x, 0.825f, 0.0f), glm::vec3(0.7f, 0.25f, 1.8f)), body_colour, u);
+        draw_mesh(m.cube, root * box_model(glm::vec3(x, 0.825f, 0.0f), glm::vec3(0.7f, 0.25f, 1.8f)), paint, u);
         // Тёмная колёсная ниша между колёсами одной оси
         draw_mesh(m.cube, root * box_model(glm::vec3(x, 0.5f, 0.0f), glm::vec3(0.7f, 0.4f, 1.0f)), DARK, u);
     }
 
     // Салон: крыша и четыре стойки (непрозрачные)
-    draw_mesh(m.cube, root * box_model(glm::vec3(-0.2f, 1.42f, 0.0f), glm::vec3(2.0f, 0.06f, 1.6f)), body_colour, u);
+    draw_mesh(m.cube, root * box_model(glm::vec3(-0.2f, 1.42f, 0.0f), glm::vec3(2.0f, 0.06f, 1.6f)), paint, u);
     for (int i = 0; i < 4; i++)
     {
         float x = (i < 2) ? 0.75f : -1.15f;
         float z = (i % 2 == 0) ? 0.76f : -0.76f;
-        draw_mesh(m.cube, root * box_model(glm::vec3(x, 1.185f, z), glm::vec3(0.08f, 0.47f, 0.08f)), body_colour, u);
+        draw_mesh(m.cube, root * box_model(glm::vec3(x, 1.185f, z), glm::vec3(0.08f, 0.47f, 0.08f)), paint, u);
     }
 
     // Сиденья внутри салона (будут видны, когда стёкла станут прозрачными)
@@ -616,10 +788,10 @@ void draw_buffers(const glm::mat4& root, float z, const Meshes& m, const Uniform
 // Тепловоз длиной 14 м. Корень — центр на уровне верха рельсов; кабина спереди (+Z).
 void draw_locomotive(const glm::mat4& root, float spin_deg, const Meshes& m, const Uniforms& u)
 {
-    const glm::vec3 BODY(0.15f, 0.38f, 0.22f);
+    const Material BODY = glossy(glm::vec3(0.15f, 0.38f, 0.22f), 0.3f, 16.0f);
     const glm::vec3 STRIPE(0.85f, 0.70f, 0.15f);
-    const glm::vec3 GLASS(0.45f, 0.60f, 0.70f);
-    const glm::vec3 LIGHT(0.95f, 0.92f, 0.80f);
+    const Material GLASS = glossy(glm::vec3(0.45f, 0.60f, 0.70f), 0.9f, 128.0f);
+    const Material LIGHT = glowing(glm::vec3(0.95f, 0.92f, 0.80f), glm::vec3(1.0f, 0.95f, 0.8f));
 
     // Рама от 1.0 до 1.4 м
     draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 1.2f, 0.0f), glm::vec3(3.0f, 0.4f, 14.0f)), TRAIN_DARK, u);
@@ -651,7 +823,7 @@ void draw_locomotive(const glm::mat4& root, float spin_deg, const Meshes& m, con
 // Цистерна длиной 11 м. Корень — центр на уровне верха рельсов.
 void draw_tank_car(const glm::mat4& root, float spin_deg, const Meshes& m, const Uniforms& u)
 {
-    const glm::vec3 TANK(0.08f, 0.08f, 0.09f);
+    const Material TANK = glossy(glm::vec3(0.08f, 0.08f, 0.09f), 0.4f, 32.0f);   // маслянистый блеск
 
     // Рама и тележки
     draw_mesh(m.cube, root * box_model(glm::vec3(0.0f, 1.2f, 0.0f), glm::vec3(2.8f, 0.35f, 11.0f)), TRAIN_DARK, u);
@@ -751,9 +923,24 @@ int main()
     Uniforms u;
     u.model = glGetUniformLocation(program, "model");
     u.normal_matrix = glGetUniformLocation(program, "normal_matrix");
-    u.colour = glGetUniformLocation(program, "colour");
+    u.mat_colour = glGetUniformLocation(program, "material.colour");
+    u.mat_specular = glGetUniformLocation(program, "material.specular");
+    u.mat_shininess = glGetUniformLocation(program, "material.shininess");
+    u.mat_emission = glGetUniformLocation(program, "material.emission");
 
     GLint view_pos_loc = glGetUniformLocation(program, "view_pos");
+
+    // Адреса массива точечных источников: запрашиваются один раз, а не в каждом кадре
+    PointLightLocations point_light_locs[MAX_POINT_LIGHTS];
+    for (int i = 0; i < MAX_POINT_LIGHTS; i++)
+        point_light_locs[i] = get_point_light_locations(program, i);
+    GLint num_point_lights_loc = glGetUniformLocation(program, "num_point_lights");
+
+    // Адреса массива прожекторов
+    SpotLightLocations spot_light_locs[MAX_SPOT_LIGHTS];
+    for (int i = 0; i < MAX_SPOT_LIGHTS; i++)
+        spot_light_locs[i] = get_spot_light_locations(program, i);
+    GLint num_spot_lights_loc = glGetUniformLocation(program, "num_spot_lights");
 
     // Направленный свет вечернего неба: параметры постоянные, задаются один раз
     glUseProgram(program);
@@ -808,48 +995,86 @@ int main()
         glUniformMatrix4fv(proj_loc, 1, GL_FALSE, glm::value_ptr(proj));
         glUniform3fv(view_pos_loc, 1, glm::value_ptr(cam_pos));
 
-        draw_static_scene(meshes.cube, u);
+        // ---------- Положения объектов (корневые матрицы) ----------
+        float t = (float)glfwGetTime();
 
         // Фонари в шахматном порядке: перед переездом и после, кронштейны к дороге
         glm::mat4 lamp1 = glm::translate(glm::mat4(1.0f), glm::vec3(-12.0f, 0.0f, 4.6f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         glm::mat4 lamp2 = glm::translate(glm::mat4(1.0f), glm::vec3(12.0f, 0.0f, -4.6f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-        draw_street_lamp(lamp1, meshes, u);
-        draw_street_lamp(lamp2, meshes, u);
-        // Временная проверка шарнира: стрела качается от 0 до 80 градусов
-        float test_angle = 40.0f + 40.0f * sin((float)glfwGetTime());
 
         // Шлагбаумы: перед переездом для каждой полосы, стрела перекрывает свою полосу
         glm::mat4 barrier1 = glm::translate(glm::mat4(1.0f), glm::vec3(-4.5f, 0.0f, 4.3f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         glm::mat4 barrier2 = glm::translate(glm::mat4(1.0f), glm::vec3(4.5f, 0.0f, -4.3f));
-        draw_barrier(barrier1, test_angle, meshes, u);
-        draw_barrier(barrier2, test_angle, meshes, u);
-
-        // Временная проверка: фонари светофоров мигают поочерёдно дважды в секунду
-        int test_lit = (int)(glfwGetTime() * 2.0) % 2;
 
         // Светофоры переезда лицом к подъезжающим машинам
         glm::mat4 signal1 = glm::translate(glm::mat4(1.0f), glm::vec3(-6.5f, 0.0f, 4.6f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         glm::mat4 signal2 = glm::translate(glm::mat4(1.0f), glm::vec3(6.5f, 0.0f, -4.6f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-        draw_signal(signal1, test_lit, meshes, u);
-        draw_signal(signal2, test_lit, meshes, u);
 
         // Будка дежурного, окном к переезду (повёрнута на 45 градусов)
         glm::mat4 booth = glm::translate(glm::mat4(1.0f), glm::vec3(8.5f, 0.0f, -9.0f))
             * glm::rotate(glm::mat4(1.0f), glm::radians(-45.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-        draw_booth(booth, meshes, u);
 
-        // Машина на своей полосе перед переездом (временная проверка руля и вращения колёс)
-        float t = (float)glfwGetTime();
+        // Машина на своей полосе перед переездом
         glm::mat4 car_root = glm::translate(glm::mat4(1.0f), glm::vec3(-15.0f, 0.32f, 1.7f));
-        draw_car(car_root, 25.0f * sin(t), 0.0f, glm::vec3(0.15f, 0.35f, 0.70f), meshes, u);
 
         // Поезд стоит головой на z = -10, состав тянется назад (временно, без движения)
         glm::mat4 train_root = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.32f, -10.0f));
+
+        // Временные проверки до этапа анимации: стрела шлагбаума качается,
+        // фонари светофоров мигают поочерёдно дважды в секунду, руль машины качается
+        float test_angle = 40.0f + 40.0f * sin(t);
+        int test_lit = (int)(t * 2.0f) % 2;
+        float test_steer = 25.0f * sin(t);
+
+        // ---------- Точечные источники света ----------
+        // Положения берутся из иерархии: мировая точка = корневая матрица объекта * локальная точка
+        const glm::vec3 LAMP_LIGHT(2.0f, 1.7f, 1.2f);     // тёплый белый, ярче 1 для дальности
+        const glm::vec3 WINDOW_LIGHT(1.5f, 1.1f, 0.6f);   // тёплый жёлтый
+        const glm::vec3 SIGNAL_LIGHT(1.5f, 0.15f, 0.08f); // красный
+        float lens_x = (test_lit == 0) ? -0.45f : 0.45f;  // горящая линза светофора
+
+        std::vector<PointLight> point_lights;
+        point_lights.push_back(make_point_light(glm::vec3(lamp1 * glm::vec4(1.5f, 5.55f, 0.0f, 1.0f)), LAMP_LIGHT, 0.09f, 0.032f));
+        point_lights.push_back(make_point_light(glm::vec3(lamp2 * glm::vec4(1.5f, 5.55f, 0.0f, 1.0f)), LAMP_LIGHT, 0.09f, 0.032f));
+        point_lights.push_back(make_point_light(glm::vec3(booth * glm::vec4(0.0f, 1.6f, 1.0f, 1.0f)), WINDOW_LIGHT, 0.35f, 0.44f));
+        point_lights.push_back(make_point_light(glm::vec3(signal1 * glm::vec4(lens_x, 3.32f, 0.4f, 1.0f)), SIGNAL_LIGHT, 0.35f, 0.44f));
+        point_lights.push_back(make_point_light(glm::vec3(signal2 * glm::vec4(lens_x, 3.32f, 0.4f, 1.0f)), SIGNAL_LIGHT, 0.35f, 0.44f));
+        upload_point_lights(point_lights, point_light_locs, num_point_lights_loc);
+
+        // ---------- Прожекторы ----------
+        // Положение — точка (w = 1): матрица её поворачивает и переносит.
+        // Направление — вектор (w = 0): матрица его только поворачивает, перенос не действует.
+        const glm::vec3 HEADLIGHT(2.0f, 1.9f, 1.6f);       // фары машины
+        const glm::vec3 TRAIN_LIGHT(3.0f, 2.9f, 2.6f);     // прожектор тепловоза, ярче и дальше
+
+        std::vector<SpotLight> spot_lights;
+        for (int side = -1; side <= 1; side += 2)
+        {
+            glm::vec3 pos = glm::vec3(car_root * glm::vec4(2.2f, 0.75f, side * 0.62f, 1.0f));
+            glm::vec3 dir = glm::vec3(car_root * glm::vec4(1.0f, -0.08f, 0.0f, 0.0f));
+            spot_lights.push_back(make_spot_light(pos, dir, HEADLIGHT, 12.0f, 20.0f, 0.09f, 0.032f));
+        }
+        // Прожектор тепловоза: над лобовым стеклом, в системе поезда (голова поезда — начало координат)
+        glm::vec3 train_light_pos = glm::vec3(train_root * glm::vec4(0.0f, 3.95f, 0.1f, 1.0f));
+        glm::vec3 train_light_dir = glm::vec3(train_root * glm::vec4(0.0f, -0.1f, 1.0f, 0.0f));
+        spot_lights.push_back(make_spot_light(train_light_pos, train_light_dir, TRAIN_LIGHT, 8.0f, 14.0f, 0.045f, 0.0075f));
+        upload_spot_lights(spot_lights, spot_light_locs, num_spot_lights_loc);
+
+        // ---------- Отрисовка ----------
+        draw_static_scene(meshes.cube, u);
+        draw_street_lamp(lamp1, meshes, u);
+        draw_street_lamp(lamp2, meshes, u);
+        draw_barrier(barrier1, test_angle, meshes, u);
+        draw_barrier(barrier2, test_angle, meshes, u);
+        draw_signal(signal1, test_lit, meshes, u);
+        draw_signal(signal2, test_lit, meshes, u);
+        draw_booth(booth, meshes, u);
+        draw_car(car_root, test_steer, 0.0f, glm::vec3(0.15f, 0.35f, 0.70f), meshes, u);
         draw_train(train_root, 0.0f, meshes, u);
 
         glfwSwapBuffers(window);
